@@ -4,11 +4,11 @@
 
 Зрители могут отправлять музыкальные заявки через награды Twitch Channel Points и DonationAlerts. Стример управляет очередью, приоритетами заказов, воспроизведением с помощью горячих клавиш и отображением текущего трека в OBS. SMR — самостоятельное Windows-приложение для музыкальных заказов на стриме.
 
-**Текущая версия в разработке — 1.4.2.** Последняя опубликованная стабильная версия — 1.4.1.
+**Текущая стабильная версия — 1.4.2.** Предыдущая версия — 1.4.1.
 
 ## Скачать SMR для Windows
 
-- **[Скачать последнюю опубликованную версию 1.4.1](https://github.com/Hedzh/StreamMusicRequest/releases/download/v1.4.1/StreamMusicRequest.1.4.1.exe)** — готовое приложение для Windows x64.
+- **[Скачать Stream Music Request 1.4.2](https://github.com/Hedzh/StreamMusicRequest/releases/download/v1.4.2/StreamMusicRequest.1.4.2.exe)** — готовое приложение для Windows x64.
 - [Все версии и описание изменений](https://github.com/Hedzh/StreamMusicRequest/releases).
 
 ## Возможности
