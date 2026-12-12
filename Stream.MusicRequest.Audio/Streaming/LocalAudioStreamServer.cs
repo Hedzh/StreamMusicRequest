@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
+using Stream.MusicRequest.Core.Net;
 using System.Text;
 using System.Threading.Channels;
 using NAudio.Wave;
@@ -300,14 +301,37 @@ public sealed class LocalAudioStreamServer : IDisposable
                 return;
             }
 
+            if (!HttpMethodPolicy.IsReadOnlyMethod(
+                    request.Method))
+            {
+                await WriteMethodNotAllowedAsync(
+                    stream,
+                    cancellationToken);
+
+                return;
+            }
+
+            var isHead =
+                HttpMethodPolicy.IsHead(
+                    request.Method);
+
             if (string.Equals(
                     request.Path,
                     "/",
                     StringComparison.OrdinalIgnoreCase))
             {
-                await WriteBrowserSourcePageAsync(
-                    stream,
-                    cancellationToken);
+                if (isHead)
+                {
+                    await WritePageHeadAsync(
+                        stream,
+                        cancellationToken);
+                }
+                else
+                {
+                    await WriteBrowserSourcePageAsync(
+                        stream,
+                        cancellationToken);
+                }
 
                 return;
             }
@@ -321,6 +345,15 @@ public sealed class LocalAudioStreamServer : IDisposable
                     stream,
                     "404 Not Found",
                     "Not Found",
+                    cancellationToken);
+
+                return;
+            }
+
+            if (isHead)
+            {
+                await WritePcmHeadersAsync(
+                    stream,
                     cancellationToken);
 
                 return;
@@ -499,7 +532,8 @@ public sealed class LocalAudioStreamServer : IDisposable
 
         return new HttpRequest(
             parts[0],
-            parts[1]);
+            HttpRequestLine.NormalizePath(
+                parts[1]));
     }
 
     private static bool ContainsHeaderTerminator(
@@ -630,6 +664,8 @@ public sealed class LocalAudioStreamServer : IDisposable
             $"Content-Type: text/html; charset=utf-8\r\n" +
             $"Content-Length: {data.Length}\r\n" +
             "Cache-Control: no-cache, no-store, must-revalidate\r\n" +
+            "X-Content-Type-Options: nosniff\r\n" +
+            "Content-Security-Policy: default-src 'self'; script-src 'unsafe-inline'; connect-src 'self'; media-src 'self'\r\n" +
             "Connection: close\r\n" +
             "\r\n";
 
@@ -659,6 +695,7 @@ public sealed class LocalAudioStreamServer : IDisposable
             $"HTTP/1.1 {status}\r\n" +
             $"Content-Type: text/plain; charset=utf-8\r\n" +
             $"Content-Length: {data.Length}\r\n" +
+            "X-Content-Type-Options: nosniff\r\n" +
             "Connection: close\r\n" +
             "\r\n";
 
@@ -678,6 +715,59 @@ public sealed class LocalAudioStreamServer : IDisposable
             cancellationToken);
     }
 
+    private static async Task WriteMethodNotAllowedAsync(
+        NetworkStream stream,
+        CancellationToken cancellationToken)
+    {
+        const string body = "Method Not Allowed";
+
+        var data =
+            Encoding.UTF8.GetBytes(
+                body);
+
+        var header =
+            "HTTP/1.1 405 Method Not Allowed\r\n" +
+            "Content-Type: text/plain; charset=utf-8\r\n" +
+            $"Content-Length: {data.Length}\r\n" +
+            "Allow: GET, HEAD\r\n" +
+            "X-Content-Type-Options: nosniff\r\n" +
+            "Connection: close\r\n" +
+            "\r\n";
+
+        await stream.WriteAsync(
+            Encoding.ASCII.GetBytes(header),
+            cancellationToken);
+
+        await stream.WriteAsync(
+            data,
+            cancellationToken);
+
+        await stream.FlushAsync(
+            cancellationToken);
+    }
+
+    private static async Task WritePageHeadAsync(
+        NetworkStream stream,
+        CancellationToken cancellationToken)
+    {
+        const string header =
+            "HTTP/1.1 200 OK\r\n" +
+            "Content-Type: text/html; charset=utf-8\r\n" +
+            "Content-Length: 0\r\n" +
+            "Cache-Control: no-cache, no-store, must-revalidate\r\n" +
+            "X-Content-Type-Options: nosniff\r\n" +
+            "Content-Security-Policy: default-src 'self'; script-src 'unsafe-inline'; connect-src 'self'; media-src 'self'\r\n" +
+            "Connection: close\r\n" +
+            "\r\n";
+
+        await stream.WriteAsync(
+            Encoding.ASCII.GetBytes(header),
+            cancellationToken);
+
+        await stream.FlushAsync(
+            cancellationToken);
+    }
+
     private static async Task WritePcmHeadersAsync(
         NetworkStream stream,
         CancellationToken cancellationToken)
@@ -687,8 +777,8 @@ public sealed class LocalAudioStreamServer : IDisposable
             "Content-Type: application/octet-stream\r\n" +
             "Transfer-Encoding: chunked\r\n" +
             "Cache-Control: no-cache, no-store, must-revalidate\r\n" +
+            "X-Content-Type-Options: nosniff\r\n" +
             "Connection: keep-alive\r\n" +
-            "Access-Control-Allow-Origin: *\r\n" +
             "\r\n";
 
         await stream.WriteAsync(

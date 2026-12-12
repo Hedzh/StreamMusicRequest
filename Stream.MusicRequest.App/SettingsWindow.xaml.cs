@@ -7,6 +7,8 @@ using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Media;
 using System.Windows.Input;
+using Stream.MusicRequest.Core.Configuration;
+using Stream.MusicRequest.Core.Infrastructure.Storage;
 using Stream.MusicRequest.DonationAlerts.Models;
 using Stream.MusicRequest.Infrastructure.Storage;
 using Stream.MusicRequest.Twitch.Models;
@@ -18,7 +20,7 @@ public partial class SettingsWindow : Window
 {
     private readonly AppServices _appServices;
     private readonly YandexMusicSource _yandexMusicSource;
-    private readonly Action<string>? _applyObsDisplayMode;
+    private readonly Action<string, double>? _applyObsSettings;
     private readonly Func<PlaybackSettings, Task>? _applyPlaybackSettings;
     private readonly Func<PlaybackHotkeySettings, string?>? _applyHotkeys;
     private readonly Action<bool>? _setHotkeysSuspended;
@@ -42,10 +44,12 @@ public partial class SettingsWindow : Window
     private PlaybackSettings _playbackSettings = new();
     private bool _isLoadingPlaybackSettings;
 
+    private bool _isApplyingObsSettings;
+
     public SettingsWindow(
         AppServices appServices,
         YandexMusicSource yandexMusicSource,
-        Action<string>? applyObsDisplayMode = null,
+        Action<string, double>? applyObsSettings = null,
         Func<PlaybackSettings, Task>? applyPlaybackSettings = null,
         Func<PlaybackHotkeySettings, string?>? applyHotkeys = null,
         Action<bool>? setHotkeysSuspended = null)
@@ -62,8 +66,8 @@ public partial class SettingsWindow : Window
             ?? throw new ArgumentNullException(
                 nameof(yandexMusicSource));
 
-        _applyObsDisplayMode =
-            applyObsDisplayMode;
+        _applyObsSettings =
+            applyObsSettings;
 
         _applyPlaybackSettings =
             applyPlaybackSettings;
@@ -72,11 +76,7 @@ public partial class SettingsWindow : Window
         _setHotkeysSuspended = setHotkeysSuspended;
 
         var settingsDirectory =
-            Path.Combine(
-                Environment.GetFolderPath(
-                    Environment.SpecialFolder.LocalApplicationData),
-                "StreamMusicRequest",
-                "Settings");
+            StoragePaths.SettingsDirectory;
 
         _obsSettingsStorage =
             new ObsSettingsStorage(
@@ -403,7 +403,7 @@ public partial class SettingsWindow : Window
         catch (Exception ex)
         {
             AppMessageBox.Show(this,
-                $"Не удалось сохранить горячие клавиши. Настройки действуют до закрытия приложения.\n\n{ex.Message}",
+                "Не удалось сохранить горячие клавиши. Настройки действуют до закрытия приложения.\n\n" + ErrorMessages.Describe(ex),
                 "Горячие клавиши", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
@@ -697,7 +697,7 @@ public partial class SettingsWindow : Window
         {
             AppMessageBox.Show(
                 this,
-                $"Не удалось сохранить настройки ответов в Twitch-чат.\n\n{ex.Message}",
+                "Не удалось сохранить настройки ответов в Twitch-чат.\n\n" + ErrorMessages.Describe(ex),
                 "Twitch",
                 MessageBoxButton.OK,
                 MessageBoxImage.Error);
@@ -1113,15 +1113,24 @@ MainMusicSourcePlaylistRadioButton.IsChecked =
             DefaultPlaylistStatusText.Text =
                 "Проверка ссылки...";
 
-            if (!_yandexMusicSource.CanHandlePlaylistUrl(url))
+            var isPlaylist =
+                _yandexMusicSource.CanHandlePlaylistUrl(url);
+
+            var isAlbum =
+                _yandexMusicSource.CanHandleAlbumUrl(url);
+
+            if (!isPlaylist &&
+                !isAlbum)
             {
                 DefaultPlaylistStatusText.Text =
-                    "Это не ссылка на плейлист Yandex Music.";
+                    "Это не ссылка на альбом или плейлист Yandex Music.";
                 return;
             }
 
             DefaultPlaylistStatusText.Text =
-                "Ссылка распознана как плейлист Yandex Music.";
+                isPlaylist
+                    ? "Ссылка распознана как плейлист Yandex Music."
+                    : "Ссылка распознана как альбом Yandex Music.";
         }
         catch (Exception ex)
         {
@@ -1170,11 +1179,12 @@ MainMusicSourcePlaylistRadioButton.IsChecked =
 
         if (!isMyWaveSelected &&
             !string.IsNullOrWhiteSpace(url) &&
-            !_yandexMusicSource.CanHandlePlaylistUrl(url))
+            !_yandexMusicSource.CanHandlePlaylistUrl(url) &&
+            !_yandexMusicSource.CanHandleAlbumUrl(url))
         {
             AppMessageBox.Show(
                 this,
-                "Указана некорректная ссылка на плейлист Yandex Music.",
+                "Указана некорректная ссылка на альбом или плейлист Yandex Music.",
                 "Воспроизведение",
                 MessageBoxButton.OK,
                 MessageBoxImage.Warning);
@@ -1194,13 +1204,17 @@ MainMusicSourcePlaylistRadioButton.IsChecked =
             MainMusicSource = isMyWaveSelected ? "MyWave" : "Playlist"
         };
 
-        var settingsToSave = new PlaybackSettings
-        {
-            Volume = _playbackSettings.Volume,
-            DefaultPlaylistUrl = url,
-            LoadDefaultPlaylistOnStartup = settingsForApply.LoadDefaultPlaylistOnStartup,
-            MainMusicSource = settingsForApply.MainMusicSource
-        };
+        // Сохраняем поверх текущего файла, чтобы не потерять поля, которых
+        // нет в этом окне (например, MainMusicWasPlayingOnExit).
+        var settingsToSave =
+            _playbackSettingsStorage.Load();
+
+        settingsToSave.Volume = _playbackSettings.Volume;
+        settingsToSave.DefaultPlaylistUrl = url;
+        settingsToSave.LoadDefaultPlaylistOnStartup =
+            settingsForApply.LoadDefaultPlaylistOnStartup;
+        settingsToSave.MainMusicSource =
+            settingsForApply.MainMusicSource;
 
         try
         {
@@ -1226,10 +1240,71 @@ MainMusicSourcePlaylistRadioButton.IsChecked =
         {
             AppMessageBox.Show(
                 this,
-                $"Не удалось применить режим воспроизведения.\n\n{ex.Message}",
+                "Не удалось применить режим воспроизведения.\n\n" + ErrorMessages.Describe(ex),
                 "Воспроизведение",
                 MessageBoxButton.OK,
                 MessageBoxImage.Error);
+        }
+    }
+
+    /// <summary>
+    /// FlowDocumentScrollViewer перехватывает колесо мыши и не отдаёт его
+    /// внешнему ScrollViewer, поэтому прокрутка истории работала только
+    /// при наведении на полосу прокрутки. Прокручиваем внешний ScrollViewer
+    /// вручную, сохраняя шаг системной настройки.
+    /// </summary>
+    private void ChangelogPage_PreviewMouseWheel(
+        object sender,
+        MouseWheelEventArgs e)
+    {
+        if (e.Handled ||
+            SettingsScrollViewer == null)
+        {
+            return;
+        }
+
+        e.Handled = true;
+
+        var notches =
+            Math.Max(
+                1,
+                Math.Abs(e.Delta) / 120);
+
+        var scrollLines =
+            SystemParameters.WheelScrollLines;
+
+        for (var notch = 0;
+             notch < notches;
+             notch++)
+        {
+            if (scrollLines <= 0)
+            {
+                // Системная настройка «прокручивать на страницу».
+                if (e.Delta > 0)
+                {
+                    SettingsScrollViewer.PageUp();
+                }
+                else
+                {
+                    SettingsScrollViewer.PageDown();
+                }
+
+                continue;
+            }
+
+            for (var line = 0;
+                 line < scrollLines;
+                 line++)
+            {
+                if (e.Delta > 0)
+                {
+                    SettingsScrollViewer.LineUp();
+                }
+                else
+                {
+                    SettingsScrollViewer.LineDown();
+                }
+            }
         }
     }
 
@@ -1240,11 +1315,7 @@ MainMusicSourcePlaylistRadioButton.IsChecked =
         try
         {
             var logsDirectory =
-                Path.Combine(
-                    Environment.GetFolderPath(
-                        Environment.SpecialFolder.LocalApplicationData),
-                    "StreamMusicRequest",
-                    "Logs");
+                StoragePaths.LogsDirectory;
 
             Directory.CreateDirectory(
                 logsDirectory);
@@ -1276,6 +1347,11 @@ MainMusicSourcePlaylistRadioButton.IsChecked =
         _obsSettings =
             _obsSettingsStorage.Load();
 
+        ApplyObsSettingsToUi();
+    }
+
+    private void ApplyObsSettingsToUi()
+    {
         ObsBindAddressTextBox.Text =
             _obsSettings.BindAddress;
 
@@ -1313,126 +1389,167 @@ MainMusicSourcePlaylistRadioButton.IsChecked =
         object sender,
         RoutedEventArgs e)
     {
-        var bindAddress =
-            ObsBindAddressTextBox.Text.Trim();
-
-        if (!System.Net.IPAddress.TryParse(
-                bindAddress,
-                out var address) ||
-            address.AddressFamily !=
-            System.Net.Sockets.AddressFamily.InterNetwork)
+        // Повторный вызов не должен создавать очередь модальных окон (N-04).
+        if (_isApplyingObsSettings)
         {
-            AppMessageBox.Show(
-                this,
-                "Адрес привязки должен быть корректным IPv4-адресом, например 127.0.0.1 или 0.0.0.0.",
-                "OBS",
-                MessageBoxButton.OK,
-                MessageBoxImage.Warning);
             return;
         }
 
-        if (!int.TryParse(
-                ObsWidgetPortTextBox.Text.Trim(),
-                out var widgetPort) ||
-            widgetPort is < 1 or > 65535)
-        {
-            AppMessageBox.Show(
-                this,
-                "Порт виджета должен быть целым числом от 1 до 65535.",
-                "OBS",
-                MessageBoxButton.OK,
-                MessageBoxImage.Warning);
-            return;
-        }
-
-        if (!int.TryParse(
-                ObsAudioPortTextBox.Text.Trim(),
-                out var audioPort) ||
-            audioPort is < 1 or > 65535)
-        {
-            AppMessageBox.Show(
-                this,
-                "Порт аудио должен быть целым числом от 1 до 65535.",
-                "OBS",
-                MessageBoxButton.OK,
-                MessageBoxImage.Warning);
-            return;
-        }
-
-        if (widgetPort == audioPort)
-        {
-            AppMessageBox.Show(
-                this,
-                "Порт виджета и порт аудио должны отличаться.",
-                "OBS",
-                MessageBoxButton.OK,
-                MessageBoxImage.Warning);
-            return;
-        }
-
-        if (!double.TryParse(
-                ObsScrollSpeedTextBox.Text.Trim(),
-                System.Globalization.NumberStyles.Float,
-                System.Globalization.CultureInfo.InvariantCulture,
-                out var scrollSpeed) &&
-            !double.TryParse(
-                ObsScrollSpeedTextBox.Text.Trim(),
-                out scrollSpeed))
-        {
-            AppMessageBox.Show(
-                this,
-                "Скорость текста должна быть числом.",
-                "OBS",
-                MessageBoxButton.OK,
-                MessageBoxImage.Warning);
-            return;
-        }
-
-        scrollSpeed =
-            Math.Clamp(
-                scrollSpeed,
-                10.0,
-                300.0);
-
-        var displayMode =
-            GetSelectedObsDisplayMode();
-
-        _obsSettings =
-            new ObsSettings
-            {
-                BindAddress = bindAddress,
-                WidgetPort = widgetPort,
-                AudioPort = audioPort,
-                ScrollSpeed = scrollSpeed,
-                DisplayMode = displayMode
-            };
+        _isApplyingObsSettings = true;
 
         try
         {
-            await _obsSettingsStorage
-                .SaveAsync(_obsSettings);
+            var bindAddress =
+                ObsBindAddressTextBox.Text.Trim();
 
-            _applyObsDisplayMode?.Invoke(
-                displayMode);
+            if (!System.Net.IPAddress.TryParse(
+                    bindAddress,
+                    out var address) ||
+                address.AddressFamily !=
+                System.Net.Sockets.AddressFamily.InterNetwork)
+            {
+                AppMessageBox.Show(
+                    this,
+                    "Адрес привязки должен быть корректным IPv4-адресом, например 127.0.0.1 или 0.0.0.0.",
+                    "OBS",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning);
+                return;
+            }
 
-            LoadObsSettingsUi();
+            if (!int.TryParse(
+                    ObsWidgetPortTextBox.Text.Trim(),
+                    out var widgetPort) ||
+                widgetPort is < 1 or > 65535)
+            {
+                AppMessageBox.Show(
+                    this,
+                    "Порт виджета должен быть целым числом от 1 до 65535.",
+                    "OBS",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning);
+                return;
+            }
 
-            AppMessageBox.Show(
-                this,
-                "Настройки OBS успешно сохранены.",
-                "OBS",
-                MessageBoxButton.OK,
-                MessageBoxImage.Information);
+            if (!int.TryParse(
+                    ObsAudioPortTextBox.Text.Trim(),
+                    out var audioPort) ||
+                audioPort is < 1 or > 65535)
+            {
+                AppMessageBox.Show(
+                    this,
+                    "Порт аудио должен быть целым числом от 1 до 65535.",
+                    "OBS",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning);
+                return;
+            }
+
+            if (widgetPort == audioPort)
+            {
+                AppMessageBox.Show(
+                    this,
+                    "Порт виджета и порт аудио должны отличаться.",
+                    "OBS",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning);
+                return;
+            }
+
+            if (!TryParseObsScrollSpeed(
+                    ObsScrollSpeedTextBox.Text,
+                    out var scrollSpeed))
+            {
+                AppMessageBox.Show(
+                    this,
+                    "Скорость текста должна быть числом от 10 до 300.",
+                    "OBS",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning);
+                return;
+            }
+
+            var displayMode =
+                GetSelectedObsDisplayMode();
+
+            var savedSettings =
+                new ObsSettings
+                {
+                    BindAddress = bindAddress,
+                    WidgetPort = widgetPort,
+                    AudioPort = audioPort,
+                    ScrollSpeed = scrollSpeed,
+                    DisplayMode = displayMode
+                };
+
+            try
+            {
+                await _obsSettingsStorage
+                    .SaveAsync(savedSettings);
+
+                _obsSettings =
+                    savedSettings;
+
+                // Режим и скорость применяются к работающему виджету без перезапуска.
+                _applyObsSettings?.Invoke(
+                    displayMode,
+                    scrollSpeed);
+
+                ApplyObsSettingsToUi();
+
+                AppMessageBox.Show(
+                    this,
+                    "Настройки OBS успешно сохранены.",
+                    "OBS",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Information);
+            }
+            catch (Exception ex)
+            {
+                AppMessageBox.Show(
+                    this,
+                    "Не удалось сохранить настройки OBS.\n\n" + ErrorMessages.Describe(ex),
+                    "OBS",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Error);
+            }
         }
-        catch (Exception ex)
+        finally
         {
-            AppMessageBox.Show(
-                this,
-                $"Не удалось сохранить настройки OBS.\n\n{ex.Message}",
-                "OBS",
-                MessageBoxButton.OK,
-                MessageBoxImage.Error);
+            _isApplyingObsSettings = false;
         }
+    }
+
+    private static bool TryParseObsScrollSpeed(
+        string text,
+        out double scrollSpeed)
+    {
+        var parsed =
+            double.TryParse(
+                text.Trim(),
+                System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture,
+                out scrollSpeed)
+            ||
+            double.TryParse(
+                text.Trim(),
+                out scrollSpeed);
+
+        if (!parsed ||
+            double.IsNaN(scrollSpeed) ||
+            double.IsInfinity(scrollSpeed))
+        {
+            return false;
+        }
+
+        // Значение за пределами диапазона не «подрезаем» молча:
+        // пользователь должен видеть, что настройка не принята.
+        if (scrollSpeed is < 10.0 or > 300.0)
+        {
+            return false;
+        }
+
+        return true;
     }
 
 
@@ -1447,14 +1564,56 @@ MainMusicSourcePlaylistRadioButton.IsChecked =
         return "CoverLeft";
     }
 
-    private void ObsResetButton_Click(
+    private async void ObsResetButton_Click(
         object sender,
         RoutedEventArgs e)
     {
-        _obsSettings =
-            new ObsSettings();
+        if (_isApplyingObsSettings)
+        {
+            return;
+        }
 
-        LoadObsSettingsUi();
+        _isApplyingObsSettings = true;
+
+        try
+        {
+            var defaults =
+                ObsSettings.CreateDefault();
+
+            await _obsSettingsStorage
+                .SaveAsync(defaults);
+
+            _obsSettings =
+                defaults;
+
+            ApplyObsSettingsToUi();
+
+            // Режим и скорость применяются сразу, адрес и порты — после перезапуска.
+            _applyObsSettings?.Invoke(
+                defaults.DisplayMode,
+                defaults.ScrollSpeed);
+
+            AppMessageBox.Show(
+                this,
+                "Настройки OBS сброшены к значениям по умолчанию.\n\n" +
+                "Новый адрес и порты вступят в силу после перезапуска приложения.",
+                "OBS",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+        }
+        catch (Exception ex)
+        {
+            AppMessageBox.Show(
+                this,
+                "Не удалось сбросить настройки OBS.\n\n" + ErrorMessages.Describe(ex),
+                "OBS",
+                MessageBoxButton.OK,
+                MessageBoxImage.Error);
+        }
+        finally
+        {
+            _isApplyingObsSettings = false;
+        }
     }
 
     private void ObsOpenWidgetButton_Click(
@@ -1946,7 +2105,7 @@ MainMusicSourcePlaylistRadioButton.IsChecked =
         {
             SetRewardCheckError(
                 isOrderMusic,
-                $"Ошибка сохранения: {ex.Message}");
+                "Ошибка сохранения: " + ErrorMessages.Describe(ex));
         }
     }
 
@@ -2282,15 +2441,10 @@ MainMusicSourcePlaylistRadioButton.IsChecked =
     {
         try
         {
-            var settings =
-                _appServices
-                    .DonationAlertsMusicService
-                    .Settings;
-
-            settings.MusicOrdersEnabled =
-                DonationAlertsMusicOrdersCheckBox.IsChecked == true;
-
-            settings.DonationThresholds =
+            // Собираем новые настройки целиком и сохраняем только после
+            // успешного разбора всех сумм: при ошибке текущие значения
+            // не должны измениться (SMR-013).
+            var thresholds =
                 new Dictionary<string, DonationThresholdSettings>(
                     StringComparer.OrdinalIgnoreCase)
                 {
@@ -2311,6 +2465,16 @@ MainMusicSourcePlaylistRadioButton.IsChecked =
                         DonationAlertsUsdNormalTextBox.Text,
                         DonationAlertsUsdSuperTextBox.Text,
                         DonationAlertsUsdSkipTextBox.Text)
+                };
+
+            var settings =
+                new DonationAlertsSettings
+                {
+                    MusicOrdersEnabled =
+                        DonationAlertsMusicOrdersCheckBox.IsChecked == true,
+
+                    DonationThresholds =
+                        thresholds
                 };
 
             await _appServices
@@ -2341,28 +2505,32 @@ MainMusicSourcePlaylistRadioButton.IsChecked =
         string superText,
         string skipText)
     {
-        if (!TryParseDonationAmount(normalText, out var normal) ||
-            !TryParseDonationAmount(superText, out var superPriority) ||
-            !TryParseDonationAmount(skipText, out var skipTrack))
-        {
-            throw new InvalidOperationException(
-                $"Для {currency} укажите все три суммы.");
-        }
+        var normal =
+            ParseDonationAmount(
+                currency,
+                "обычный заказ",
+                normalText);
 
-        if (normal <= 0 ||
-            superPriority <= 0 ||
-            skipTrack <= 0)
-        {
-            throw new InvalidOperationException(
-                $"Для {currency} все три суммы должны быть больше нуля.");
-        }
+        var superPriority =
+            ParseDonationAmount(
+                currency,
+                "приоритетный заказ",
+                superText);
 
-        if (normal == superPriority ||
-            normal == skipTrack ||
-            superPriority == skipTrack)
+        var skipTrack =
+            ParseDonationAmount(
+                currency,
+                "пропуск трека",
+                skipText);
+
+        if (!DonationThresholdValidator.TryValidate(
+                normal,
+                superPriority,
+                skipTrack,
+                out var validationError))
         {
             throw new InvalidOperationException(
-                $"Для {currency} суммы обычного заказа, приоритетного заказа и пропуска трека должны быть разными.");
+                $"Для {currency}: {validationError}");
         }
 
         return new DonationThresholdSettings
@@ -2373,21 +2541,21 @@ MainMusicSourcePlaylistRadioButton.IsChecked =
         };
     }
 
-    private static bool TryParseDonationAmount(
-        string text,
-        out decimal value)
+    private static decimal ParseDonationAmount(
+        string currency,
+        string action,
+        string text)
     {
-        return decimal.TryParse(
-                   text.Trim(),
-                   System.Globalization.NumberStyles.Number,
-                   System.Globalization.CultureInfo.InvariantCulture,
-                   out value)
-               ||
-               decimal.TryParse(
-                   text.Trim(),
-                   System.Globalization.NumberStyles.Number,
-                   System.Globalization.CultureInfo.CurrentCulture,
-                   out value);
+        if (!DonationAmountParser.TryParse(
+                text,
+                out var value,
+                out var error))
+        {
+            throw new InvalidOperationException(
+                $"Для {currency} ({action}): {error}");
+        }
+
+        return value;
     }
 
     // ============================================================

@@ -6,4 +6,5 @@
   <Project Path="Stream.MusicRequest.Infrastructure/Stream.MusicRequest.Infrastructure.csproj" />
   <Project Path="Stream.MusicRequest.Twitch/Stream.MusicRequest.Twitch.csproj" />
   <Project Path="Stream.MusicRequest.Yandex/Stream.MusicRequest.Yandex.csproj" />
+  <Project Path="Stream.MusicRequest.Tests/Stream.MusicRequest.Tests.csproj" />
 </Solution>

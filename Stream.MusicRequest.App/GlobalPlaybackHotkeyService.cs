@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Interop;
+using Stream.MusicRequest.Core.Infrastructure.Storage;
 
 namespace Stream.MusicRequest.App;
 
@@ -28,42 +29,33 @@ public sealed class PlaybackHotkeySettings
 
 public sealed class PlaybackHotkeySettingsStorage
 {
-    private readonly string _path;
+    private readonly JsonFileStore _store;
 
     public PlaybackHotkeySettingsStorage(string settingsDirectory)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(settingsDirectory);
-        Directory.CreateDirectory(settingsDirectory);
-        _path = Path.Combine(settingsDirectory, "hotkeys.json");
+
+        _store = new JsonFileStore(
+            Path.Combine(settingsDirectory, "hotkeys.json"),
+            "горячие клавиши",
+            clearReadOnlyAttribute: true);
     }
 
     public PlaybackHotkeySettings Load()
     {
-        try
-        {
-            if (!File.Exists(_path))
-                return new PlaybackHotkeySettings();
+        var settings = _store.Load(
+            static () => new PlaybackHotkeySettings());
 
-            var settings = JsonSerializer.Deserialize<PlaybackHotkeySettings>(
-                File.ReadAllText(_path)) ?? new PlaybackHotkeySettings();
-            settings.Bindings ??= [];
-            return settings;
-        }
-        catch
-        {
-            // A damaged hotkey file must not prevent the player from starting.
-            return new PlaybackHotkeySettings();
-        }
+        settings.Bindings ??= [];
+
+        return settings;
     }
 
-    public async Task SaveAsync(PlaybackHotkeySettings settings)
+    public Task SaveAsync(PlaybackHotkeySettings settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
-        var json = JsonSerializer.Serialize(settings, new JsonSerializerOptions
-        {
-            WriteIndented = true
-        });
-        await File.WriteAllTextAsync(_path, json);
+
+        return _store.SaveAsync(settings);
     }
 }
 

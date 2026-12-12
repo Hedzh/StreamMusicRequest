@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.Json;
 using Stream.MusicRequest.Core.Diagnostics;
 using Stream.MusicRequest.Core.Models;
+using Stream.MusicRequest.Core.Net;
 
 namespace Stream.MusicRequest.App;
 
@@ -304,6 +305,20 @@ public sealed class ObsWidgetServer : IAsyncDisposable
                     return;
                 }
 
+                if (!HttpMethodPolicy.IsReadOnlyMethod(
+                        request.Method))
+                {
+                    await WriteMethodNotAllowedAsync(
+                        stream,
+                        cancellationToken);
+
+                    return;
+                }
+
+                var isHead =
+                    HttpMethodPolicy.IsHead(
+                        request.Method);
+
                 if (string.Equals(
                         request.Path,
                         "/widget",
@@ -315,7 +330,8 @@ public sealed class ObsWidgetServer : IAsyncDisposable
                 {
                     await WriteHtmlAsync(
                         stream,
-                        cancellationToken);
+                        cancellationToken,
+                        includeBody: !isHead);
 
                     return;
                 }
@@ -327,7 +343,8 @@ public sealed class ObsWidgetServer : IAsyncDisposable
                 {
                     await WriteStateAsync(
                         stream,
-                        cancellationToken);
+                        cancellationToken,
+                        includeBody: !isHead);
 
                     return;
                 }
@@ -339,7 +356,8 @@ public sealed class ObsWidgetServer : IAsyncDisposable
                 {
                     await WriteCoverAsync(
                         stream,
-                        cancellationToken);
+                        cancellationToken,
+                        includeBody: !isHead);
 
                     return;
                 }
@@ -376,7 +394,8 @@ public sealed class ObsWidgetServer : IAsyncDisposable
 
     private async Task WriteHtmlAsync(
         NetworkStream stream,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool includeBody)
     {
         const string html =
             """
@@ -673,12 +692,14 @@ public sealed class ObsWidgetServer : IAsyncDisposable
             "200 OK",
             html,
             "text/html; charset=utf-8",
-            cancellationToken);
+            cancellationToken,
+            includeBody);
     }
 
     private async Task WriteCoverAsync(
         NetworkStream stream,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool includeBody)
     {
         string coverUrl;
 
@@ -694,7 +715,8 @@ public sealed class ObsWidgetServer : IAsyncDisposable
                 "404 Not Found",
                 "Not Found",
                 "text/plain; charset=utf-8",
-                cancellationToken);
+                cancellationToken,
+                includeBody);
 
             return;
         }
@@ -749,7 +771,8 @@ public sealed class ObsWidgetServer : IAsyncDisposable
                     "200 OK",
                     _cachedCoverBytes,
                     _cachedCoverContentType,
-                    cancellationToken);
+                    cancellationToken,
+                    includeBody);
             }
             finally
             {
@@ -766,13 +789,15 @@ public sealed class ObsWidgetServer : IAsyncDisposable
                 "404 Not Found",
                 "Not Found",
                 "text/plain; charset=utf-8",
-                cancellationToken);
+                cancellationToken,
+                includeBody);
         }
     }
 
     private async Task WriteStateAsync(
         NetworkStream stream,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool includeBody)
     {
         string title;
         string artist;
@@ -811,7 +836,8 @@ public sealed class ObsWidgetServer : IAsyncDisposable
             "200 OK",
             state,
             "application/json; charset=utf-8",
-            cancellationToken);
+            cancellationToken,
+            includeBody);
     }
 
     private static async Task<HttpRequest?> ReadRequestAsync(
@@ -872,7 +898,8 @@ public sealed class ObsWidgetServer : IAsyncDisposable
 
         return new HttpRequest(
             parts[0],
-            parts[1]);
+            HttpRequestLine.NormalizePath(
+                parts[1]));
     }
 
     private static bool ContainsHeaderTerminator(
@@ -898,7 +925,8 @@ public sealed class ObsWidgetServer : IAsyncDisposable
         string status,
         byte[] data,
         string contentType,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool includeBody = true)
     {
         var header =
             $"HTTP/1.1 {status}\r\n" +
@@ -907,6 +935,40 @@ public sealed class ObsWidgetServer : IAsyncDisposable
             "Cache-Control: no-cache, no-store, must-revalidate\r\n" +
             "Pragma: no-cache\r\n" +
             "Expires: 0\r\n" +
+            "X-Content-Type-Options: nosniff\r\n" +
+            "Connection: close\r\n" +
+            "\r\n";
+
+        await stream.WriteAsync(
+            Encoding.ASCII.GetBytes(header),
+            cancellationToken);
+
+        if (includeBody)
+        {
+            await stream.WriteAsync(
+                data,
+                cancellationToken);
+        }
+
+        await stream.FlushAsync(
+            cancellationToken);
+    }
+
+    private static async Task WriteMethodNotAllowedAsync(
+        NetworkStream stream,
+        CancellationToken cancellationToken)
+    {
+        const string body = "Method Not Allowed";
+
+        var data =
+            Encoding.UTF8.GetBytes(body);
+
+        var header =
+            "HTTP/1.1 405 Method Not Allowed\r\n" +
+            "Content-Type: text/plain; charset=utf-8\r\n" +
+            $"Content-Length: {data.Length}\r\n" +
+            "Allow: GET, HEAD\r\n" +
+            "X-Content-Type-Options: nosniff\r\n" +
             "Connection: close\r\n" +
             "\r\n";
 
@@ -927,7 +989,8 @@ public sealed class ObsWidgetServer : IAsyncDisposable
         string status,
         string body,
         string contentType,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool includeBody = true)
     {
         var data =
             Encoding.UTF8.GetBytes(body);
@@ -937,7 +1000,8 @@ public sealed class ObsWidgetServer : IAsyncDisposable
             $"Content-Type: {contentType}\r\n" +
             $"Content-Length: {data.Length}\r\n" +
             "Cache-Control: no-cache, no-store, must-revalidate\r\n" +
-            "Access-Control-Allow-Origin: *\r\n" +
+            "X-Content-Type-Options: nosniff\r\n" +
+            "Content-Security-Policy: default-src 'self'; img-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'\r\n" +
             "Connection: close\r\n" +
             "\r\n";
 
@@ -945,9 +1009,12 @@ public sealed class ObsWidgetServer : IAsyncDisposable
             Encoding.ASCII.GetBytes(header),
             cancellationToken);
 
-        await stream.WriteAsync(
-            data,
-            cancellationToken);
+        if (includeBody)
+        {
+            await stream.WriteAsync(
+                data,
+                cancellationToken);
+        }
 
         await stream.FlushAsync(
             cancellationToken);

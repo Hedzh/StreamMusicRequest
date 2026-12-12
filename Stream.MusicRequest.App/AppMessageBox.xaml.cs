@@ -13,7 +13,8 @@ public partial class AppMessageBox : Window
         string title,
         MessageBoxButton button,
         MessageBoxImage image,
-        Window? owner)
+        Window? owner,
+        bool topmost)
     {
         InitializeComponent();
 
@@ -29,6 +30,16 @@ public partial class AppMessageBox : Window
             WindowStartupLocation = WindowStartupLocation.CenterOwner;
         }
 
+        if (topmost)
+        {
+            Topmost = true;
+
+            if (owner is null)
+            {
+                WindowStartupLocation = WindowStartupLocation.CenterScreen;
+            }
+        }
+
         ConfigureButtons(button);
         ApplyImageStyle(image);
     }
@@ -37,7 +48,8 @@ public partial class AppMessageBox : Window
         string message,
         string title,
         MessageBoxButton button,
-        MessageBoxImage image)
+        MessageBoxImage image,
+        bool topmost = false)
     {
         var owner =
             Application.Current?
@@ -54,7 +66,7 @@ public partial class AppMessageBox : Window
                     .FirstOrDefault(window => window.IsVisible);
         }
 
-        return Show(owner, message, title, button, image);
+        return Show(owner, message, title, button, image, topmost);
     }
 
     public static MessageBoxResult Show(
@@ -62,7 +74,8 @@ public partial class AppMessageBox : Window
         string message,
         string title,
         MessageBoxButton button,
-        MessageBoxImage image)
+        MessageBoxImage image,
+        bool topmost = false)
     {
         var dialog =
             new AppMessageBox(
@@ -70,7 +83,8 @@ public partial class AppMessageBox : Window
                 title,
                 button,
                 image,
-                owner);
+                owner,
+                topmost);
 
         dialog.ShowDialog();
 

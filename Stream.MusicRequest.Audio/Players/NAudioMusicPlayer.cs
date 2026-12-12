@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using NAudio.Wave;
 using Stream.MusicRequest.Audio.Streaming;
 using Stream.MusicRequest.Core.Diagnostics;
@@ -61,7 +62,7 @@ public class NAudioMusicPlayer :
 
     public async Task PlayAsync(Track track)
     {
-        await PlayAsync(track, TimeSpan.Zero, false)
+        await PlayAsync(track, TimeSpan.Zero, false, false)
             .ConfigureAwait(false);
     }
 
@@ -69,16 +70,33 @@ public class NAudioMusicPlayer :
         Track track,
         TimeSpan startPosition)
     {
-        await PlayAsync(track, startPosition, true)
+        await PlayAsync(track, startPosition, true, false)
+            .ConfigureAwait(false);
+    }
+
+    public async Task PlayAsync(
+        Track track,
+        TimeSpan startPosition,
+        bool startPaused)
+    {
+        await PlayAsync(track, startPosition, true, startPaused)
             .ConfigureAwait(false);
     }
 
     private async Task PlayAsync(
         Track track,
         TimeSpan startPosition,
-        bool useStartPosition)
+        bool useStartPosition,
+        bool startPaused)
     {
+        var total = Stopwatch.StartNew();
+
+        var gate = Stopwatch.StartNew();
+
         await _operationGate.WaitAsync().ConfigureAwait(false);
+
+        var gateWaitMs =
+            gate.ElapsedMilliseconds;
 
         try
         {
@@ -171,14 +189,26 @@ public class NAudioMusicPlayer :
                         $"WaveOut инициализирован. " +
                         $"Фактическая позиция перед запуском: " +
                         $"{reader.CurrentTime}. " +
-                        "Запуск воспроизведения.");
+                        (startPaused
+                            ? "Запуск отложен (пауза)."
+                            : "Запуск воспроизведения."));
 
-                    output.Play();
+                    if (startPaused)
+                    {
+                        // Трек загружен, но звук не начинается: пользователь
+                        // оставил приложение на паузе перед закрытием (N-02).
+                        FileLogger.Info(
+                            "Воспроизведение подготовлено в состоянии паузы.");
+                    }
+                    else
+                    {
+                        output.Play();
 
-                    FileLogger.Info(
-                        $"WaveOut.Play() выполнен. " +
-                        $"Фактическая позиция после запуска: " +
-                        $"{reader.CurrentTime}");
+                        FileLogger.Info(
+                            $"WaveOut.Play() выполнен. " +
+                            $"Фактическая позиция после запуска: " +
+                            $"{reader.CurrentTime}");
+                    }
 
                     StartPlaybackMonitor();
                 });
@@ -199,6 +229,20 @@ public class NAudioMusicPlayer :
         finally
         {
             _operationGate.Release();
+
+            var totalMs =
+                total.ElapsedMilliseconds;
+
+            FileLogger.Debug(
+                $"PlayAsync: завершено за {totalMs} мс " +
+                $"(ожидание блокировки {gateWaitMs} мс).");
+
+            if (totalMs >= 1000)
+            {
+                FileLogger.Info(
+                    $"Подготовка трека заняла {totalMs} мс " +
+                    $"(ожидание блокировки {gateWaitMs} мс).");
+            }
         }
     }
 
@@ -208,7 +252,7 @@ public class NAudioMusicPlayer :
 
         try
         {
-            FileLogger.Info("PauseAsync вызван.");
+            FileLogger.Debug("Пауза воспроизведения.");
             _outputDevice?.Pause();
         }
         finally
@@ -264,12 +308,19 @@ public class NAudioMusicPlayer :
 
     public async Task SeekAsync(TimeSpan position)
     {
-        FileLogger.Info(
-            $"SeekAsync диагностика: запрос получен. Цель={position}; " +
-            $"позиция до ожидания блокировки={GetPosition()}; " +
+        var total = Stopwatch.StartNew();
+
+        FileLogger.Debug(
+            $"Перемотка: запрос получен. Цель={position}; " +
+            $"позиция до блокировки={GetPosition()}; " +
             $"IsPlaying={IsPlaying}; трек={_currentTrack?.Title ?? "(нет)"}.");
 
+        var gate = Stopwatch.StartNew();
+
         await _operationGate.WaitAsync().ConfigureAwait(false);
+
+        var gateWaitMs =
+            gate.ElapsedMilliseconds;
 
         try
         {
@@ -300,16 +351,11 @@ public class NAudioMusicPlayer :
 
             var wasPlaying = IsPlaying;
 
-            FileLogger.Info(
-                $"SeekAsync диагностика: блокировка получена. " +
-                $"Цель={clampedPosition}; текущая позиция={reader.CurrentTime}; " +
+            FileLogger.Debug(
+                $"Перемотка: блокировка получена. Цель={clampedPosition}; " +
+                $"прочитанная позиция={reader.CurrentTime}; " +
                 $"длительность={duration}; было воспроизведение={wasPlaying}; " +
-                $"состояние WaveOut={_outputDevice?.PlaybackState.ToString() ?? "(нет)"}; " +
-                $"трек={_currentTrack?.Title ?? "(нет)"}.");
-
-            FileLogger.Info(
-                $"SeekAsync: перемещение на " +
-                $"{clampedPosition} из {duration}.");
+                $"состояние WaveOut={_outputDevice?.PlaybackState.ToString() ?? "(нет)"}.");
 
             try
             {
@@ -335,9 +381,8 @@ public class NAudioMusicPlayer :
 
                 reader.CurrentTime = clampedPosition;
 
-                FileLogger.Info(
-                    $"SeekAsync диагностика: позиция reader после установки: {reader.CurrentTime}; " +
-                    $"целевая позиция: {clampedPosition}; было воспроизведение: {wasPlaying}.");
+                FileLogger.Debug(
+                    $"Перемотка: позиция reader после установки: {reader.CurrentTime}.");
 
                 var resampler =
                     new MediaFoundationResampler(
@@ -360,8 +405,8 @@ public class NAudioMusicPlayer :
                 output.Init(streamingProvider);
                 output.Volume = ToOutputVolume(_volume);
 
-                FileLogger.Info(
-                    $"SeekAsync диагностика: после output.Init позиция reader: {reader.CurrentTime}; " +
+                FileLogger.Debug(
+                    $"Перемотка: после output.Init позиция reader: {reader.CurrentTime}; " +
                     $"состояние нового WaveOut: {output.PlaybackState}.");
 
                 _resampler = resampler;
@@ -374,27 +419,27 @@ public class NAudioMusicPlayer :
                 {
                     output.Play();
 
-                    FileLogger.Info(
-                        $"SeekAsync диагностика: сразу после output.Play позиция reader: {reader.CurrentTime}; " +
+                    FileLogger.Debug(
+                        $"Перемотка: после output.Play позиция reader: {reader.CurrentTime}; " +
                         $"состояние WaveOut: {output.PlaybackState}.");
                 }
                 else
                 {
-                    FileLogger.Info(
-                        $"SeekAsync диагностика: трек до перемотки был на паузе; позиция reader: {reader.CurrentTime}.");
+                    FileLogger.Debug(
+                        $"Перемотка: трек до перемотки был на паузе; позиция reader: {reader.CurrentTime}.");
                 }
 
                 // Снимок через 300 мс помогает выявить позицию, которую reader
-                // сообщает уже после начала чтения аудиобуферов.
+                // сообщает уже после начала чтения аудиобуферов (только при диагностике).
                 _ = LogSeekPositionAfterDelayAsync(reader, output, clampedPosition);
 
                 StartPlaybackMonitor();
 
                 FileLogger.Info(
-                    $"SeekAsync диагностика: операция завершена. " +
-                    $"позиция reader={reader.CurrentTime}; " +
-                    $"состояние WaveOut={output.PlaybackState}; " +
-                    $"трек={_currentTrack?.Title ?? "(нет)"}.");
+                    $"Перемотка выполнена: {clampedPosition:hh\\:mm\\:ss} " +
+                    $"({_currentTrack?.Artist ?? "неизвестный исполнитель"} — " +
+                    $"{_currentTrack?.Title ?? "без названия"}) " +
+                    $"за {total.ElapsedMilliseconds} мс.");
             }
             catch (Exception ex)
             {
@@ -410,6 +455,10 @@ public class NAudioMusicPlayer :
         finally
         {
             _operationGate.Release();
+
+            FileLogger.Debug(
+                $"SeekAsync: завершено за {total.ElapsedMilliseconds} мс " +
+                $"(ожидание блокировки {gateWaitMs} мс).");
         }
     }
 
@@ -418,23 +467,28 @@ public class NAudioMusicPlayer :
         WaveOut output,
         TimeSpan targetPosition)
     {
+        if (!FileLogger.IsDebugEnabled)
+        {
+            return;
+        }
+
         try
         {
             await Task.Delay(300).ConfigureAwait(false);
 
-            FileLogger.Info(
-                $"SeekAsync диагностика: через 300 мс позиция reader: {reader.CurrentTime}; " +
+            FileLogger.Debug(
+                $"Перемотка: через 300 мс позиция reader: {reader.CurrentTime}; " +
                 $"целевая позиция: {targetPosition}; состояние WaveOut: {output.PlaybackState}.");
         }
         catch (ObjectDisposedException)
         {
-            FileLogger.Info(
-                "SeekAsync диагностика: reader или WaveOut уже освобождён до контрольного замера.");
+            FileLogger.Debug(
+                "Перемотка: reader или WaveOut уже освобождён до контрольного замера.");
         }
         catch (Exception ex)
         {
             FileLogger.Error(
-                "SeekAsync диагностика: не удалось получить контрольную позицию через 300 мс.",
+                "Перемотка: не удалось получить контрольную позицию через 300 мс.",
                 ex);
         }
     }
@@ -449,7 +503,7 @@ public class NAudioMusicPlayer :
                 ToOutputVolume(_volume);
         }
 
-        FileLogger.Info(
+        FileLogger.Debug(
             $"Громкость установлена: {_volume:0.00}, " +
             $"локальная громкость WaveOut: {ToOutputVolume(_volume):0.00}");
     }

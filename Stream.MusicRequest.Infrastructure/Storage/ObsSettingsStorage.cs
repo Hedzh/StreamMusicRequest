@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Stream.MusicRequest.Core.Infrastructure.Storage;
 
 namespace Stream.MusicRequest.Infrastructure.Storage;
 
@@ -7,7 +8,7 @@ public class ObsSettingsStorage
     private const string FileName =
         "obs.json";
 
-    private readonly string _filePath;
+    private readonly JsonFileStore _store;
 
     public ObsSettingsStorage(
         string storageDirectory)
@@ -20,41 +21,22 @@ public class ObsSettingsStorage
                 nameof(storageDirectory));
         }
 
-        Directory.CreateDirectory(
-            storageDirectory);
-
-        _filePath =
-            Path.Combine(
-                storageDirectory,
-                FileName);
+        _store =
+            new JsonFileStore(
+                Path.Combine(
+                    storageDirectory,
+                    FileName),
+                "настройки OBS",
+                clearReadOnlyAttribute: true);
     }
 
     public ObsSettings Load()
     {
-        if (!File.Exists(_filePath))
-        {
-            return new ObsSettings();
-        }
-
-        try
-        {
-            var json =
-                File.ReadAllText(_filePath);
-
-            var settings =
-                JsonSerializer.Deserialize<ObsSettings>(
-                    json);
-
-            return settings
-                ?? new ObsSettings();
-        }
-        catch
-        {
-            return new ObsSettings();
-        }
+        return _store.Load(
+            static () => new ObsSettings());
     }
 
-    public async Task SaveAsync(
+    public Task SaveAsync(
         ObsSettings settings)
     {
         if (settings == null)
@@ -63,17 +45,8 @@ public class ObsSettingsStorage
                 nameof(settings));
         }
 
-        var json =
-            JsonSerializer.Serialize(
-                settings,
-                new JsonSerializerOptions
-                {
-                    WriteIndented = true
-                });
-
-        await File.WriteAllTextAsync(
-            _filePath,
-            json);
+        return _store.SaveAsync(
+            settings);
     }
 }
 
@@ -93,6 +66,14 @@ public class ObsSettings
 
     public string DisplayMode { get; set; } =
         "CoverLeft";
+
+    /// <summary>
+    /// Настройки по умолчанию для кнопки «Сбросить» (SMR-036).
+    /// </summary>
+    public static ObsSettings CreateDefault()
+    {
+        return new ObsSettings();
+    }
 }
 
 public class PlaybackSettingsStorage
@@ -100,7 +81,13 @@ public class PlaybackSettingsStorage
     private const string FileName =
         "playback.json";
 
-    private readonly string _filePath;
+    private static readonly JsonSerializerOptions SerializerOptions =
+        new()
+        {
+            WriteIndented = true
+        };
+
+    private readonly JsonFileStore _store;
 
     public PlaybackSettingsStorage(
         string storageDirectory)
@@ -113,41 +100,22 @@ public class PlaybackSettingsStorage
                 nameof(storageDirectory));
         }
 
-        Directory.CreateDirectory(
-            storageDirectory);
-
-        _filePath =
-            Path.Combine(
-                storageDirectory,
-                FileName);
+        _store =
+            new JsonFileStore(
+                Path.Combine(
+                    storageDirectory,
+                    FileName),
+                "настройки воспроизведения",
+                clearReadOnlyAttribute: true);
     }
 
     public PlaybackSettings Load()
     {
-        if (!File.Exists(_filePath))
-        {
-            return new PlaybackSettings();
-        }
-
-        try
-        {
-            var json =
-                File.ReadAllText(_filePath);
-
-            var settings =
-                JsonSerializer.Deserialize<PlaybackSettings>(
-                    json);
-
-            return settings
-                ?? new PlaybackSettings();
-        }
-        catch
-        {
-            return new PlaybackSettings();
-        }
+        return _store.Load(
+            static () => new PlaybackSettings());
     }
 
-    public async Task SaveAsync(
+    public Task SaveAsync(
         PlaybackSettings settings)
     {
         if (settings == null)
@@ -166,17 +134,9 @@ public class PlaybackSettingsStorage
             settings.DefaultPlaylistUrl?.Trim()
             ?? string.Empty;
 
-        var json =
-            JsonSerializer.Serialize(
-                settings,
-                new JsonSerializerOptions
-                {
-                    WriteIndented = true
-                });
-
-        await File.WriteAllTextAsync(
-            _filePath,
-            json);
+        return _store.SaveAsync(
+            settings,
+            SerializerOptions);
     }
 }
 
@@ -194,4 +154,12 @@ public class PlaybackSettings
     // "Playlist" is the backward-compatible default for existing playback.json files.
     public string MainMusicSource { get; set; } =
         "Playlist";
+
+    /// <summary>
+    /// Играла ли основная музыка на момент закрытия приложения.
+    /// null — состояние неизвестно (старый файл настроек или активный режим
+    /// зрительских заявок). false — пользователь оставил музыку на паузе,
+    /// поэтому при следующем запуске она не должна включаться сама (N-02).
+    /// </summary>
+    public bool? MainMusicWasPlayingOnExit { get; set; }
 }

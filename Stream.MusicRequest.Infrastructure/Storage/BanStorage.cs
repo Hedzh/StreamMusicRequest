@@ -1,4 +1,3 @@
-using System.Text.Json;
 using Stream.MusicRequest.Core.Infrastructure.Storage;
 using Stream.MusicRequest.Core.Models;
 
@@ -9,7 +8,7 @@ public class BanStorage : IBanStorage
     private const string FileName =
         "bans.json";
 
-    private readonly string _filePath;
+    private readonly JsonFileStore _store;
 
     public BanStorage(
         string storageDirectory)
@@ -22,41 +21,22 @@ public class BanStorage : IBanStorage
                 nameof(storageDirectory));
         }
 
-        Directory.CreateDirectory(
-            storageDirectory);
-
-        _filePath =
-            Path.Combine(
-                storageDirectory,
-                FileName);
+        _store =
+            new JsonFileStore(
+                Path.Combine(
+                    storageDirectory,
+                    FileName),
+                "список блокировок",
+                clearReadOnlyAttribute: false);
     }
 
     public BanStorageModel Load()
     {
-        if (!File.Exists(_filePath))
-        {
-            return new BanStorageModel();
-        }
-
-        try
-        {
-            var json =
-                File.ReadAllText(_filePath);
-
-            var data =
-                JsonSerializer.Deserialize<BanStorageModel>(
-                    json);
-
-            return data
-                ?? new BanStorageModel();
-        }
-        catch
-        {
-            return new BanStorageModel();
-        }
+        return _store.Load(
+            static () => new BanStorageModel());
     }
 
-    public async Task SaveAsync(
+    public Task SaveAsync(
         BanStorageModel data)
     {
         if (data == null)
@@ -65,16 +45,7 @@ public class BanStorage : IBanStorage
                 nameof(data));
         }
 
-        var json =
-            JsonSerializer.Serialize(
-                data,
-                new JsonSerializerOptions
-                {
-                    WriteIndented = true
-                });
-
-        await File.WriteAllTextAsync(
-            _filePath,
-            json);
+        return _store.SaveAsync(
+            data);
     }
 }

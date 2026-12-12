@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Stream.MusicRequest.Core.Infrastructure.Storage;
 using Stream.MusicRequest.DonationAlerts.Models;
 
 namespace Stream.MusicRequest.DonationAlerts.Storage;
@@ -7,71 +8,52 @@ public sealed class DonationAlertsSettingsStorage
 {
     private const string FileName = "donationalerts.json";
 
-    private readonly string _filePath;
+    private static readonly JsonSerializerOptions SerializerOptions =
+        new()
+        {
+            PropertyNameCaseInsensitive = true,
+            WriteIndented = true
+        };
 
-    public DonationAlertsSettingsStorage()
+    private readonly JsonFileStore _store;
+
+    public DonationAlertsSettingsStorage(string? settingsDirectory = null)
     {
-        var directory =
-            Path.Combine(
-                Environment.GetFolderPath(
-                    Environment.SpecialFolder.LocalApplicationData),
-                "StreamMusicRequest",
-                "Settings");
-
-        Directory.CreateDirectory(directory);
-
-        _filePath =
-            Path.Combine(directory, FileName);
+        _store =
+            new JsonFileStore(
+                Path.Combine(
+                    settingsDirectory ?? StoragePaths.SettingsDirectory,
+                    FileName),
+                "настройки Donation Alerts",
+                clearReadOnlyAttribute: true);
     }
 
     public DonationAlertsSettings Load()
     {
-        if (!File.Exists(_filePath))
-        {
-            return new DonationAlertsSettings();
-        }
+        var settings =
+            _store.Load(
+                static () => new DonationAlertsSettings(),
+                SerializerOptions);
 
-        try
-        {
-            var json =
-                File.ReadAllText(_filePath);
+        NormalizeThresholds(settings);
 
-            var settings =
-                JsonSerializer.Deserialize<DonationAlertsSettings>(
-                    json,
-                    new JsonSerializerOptions
-                    {
-                        PropertyNameCaseInsensitive = true
-                    });
-
-            if (settings == null)
-                return new DonationAlertsSettings();
-
-            NormalizeThresholds(settings);
-
-            return settings;
-        }
-        catch
-        {
-            return new DonationAlertsSettings();
-        }
+        return settings;
     }
 
-    public async Task SaveAsync(
+    public Task SaveAsync(
         DonationAlertsSettings settings)
     {
-        var json =
-            JsonSerializer.Serialize(
-                settings,
-                new JsonSerializerOptions
-                {
-                    WriteIndented = true
-                });
+        if (settings == null)
+        {
+            throw new ArgumentNullException(
+                nameof(settings));
+        }
 
-        await File.WriteAllTextAsync(
-            _filePath,
-            json);
+        return _store.SaveAsync(
+            settings,
+            SerializerOptions);
     }
+
     private static void NormalizeThresholds(
         DonationAlertsSettings settings)
     {
@@ -105,7 +87,22 @@ public sealed class DonationAlertsSettingsStorage
                 threshold.SkipTrack =
                     defaults[currency].SkipTrack;
             }
+
+            // Файлы, сохранённые промежуточной версией, могли получить 0
+            // в обычном или приоритетном пороге. Нулевой порог означает,
+            // что классификатор игнорирует все донаты этой валюты,
+            // поэтому такие значения восстанавливаем к умолчанию (SMR-004).
+            if (threshold.Normal <= 0)
+            {
+                threshold.Normal =
+                    defaults[currency].Normal;
+            }
+
+            if (threshold.SuperPriority <= 0)
+            {
+                threshold.SuperPriority =
+                    defaults[currency].SuperPriority;
+            }
         }
     }
-
 }

@@ -1,4 +1,4 @@
-﻿using Stream.MusicRequest.Core.Queue;
+using Stream.MusicRequest.Core.Queue;
 using Stream.MusicRequest.Core.Results;
 using Stream.MusicRequest.Core.Sources;
 
@@ -98,13 +98,17 @@ public class MusicRequestService
         }
 
         track.RequestedBy =
-            request.ViewerName;
+            request.ViewerName?.Trim()
+            ?? string.Empty;
 
         track.RequestSource =
-            "Twitch";
+            string.IsNullOrWhiteSpace(request.Source)
+                ? Configuration.RequestSources.Twitch
+                : request.Source.Trim();
 
         track.RequestMode =
-            "Обычный";
+            request.Mode?.Trim()
+            ?? string.Empty;
 
         var item =
             new QueueItem

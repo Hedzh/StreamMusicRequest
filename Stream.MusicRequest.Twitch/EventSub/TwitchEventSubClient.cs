@@ -1,6 +1,7 @@
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
+using Stream.MusicRequest.Core.Diagnostics;
 using Stream.MusicRequest.Twitch.Models;
 
 namespace Stream.MusicRequest.Twitch.EventSub;
@@ -48,6 +49,11 @@ public class TwitchEventSubClient
             string.IsNullOrWhiteSpace(_reconnectUrl)
                 ? EventSubUrl
                 : _reconnectUrl;
+
+        FileLogger.Info(
+            string.IsNullOrWhiteSpace(_reconnectUrl)
+                ? "Twitch EventSub: подключение к серверу Twitch."
+                : "Twitch EventSub: переподключение по адресу, который выдал Twitch.");
 
         _reconnectUrl = null;
         _intentionalDisconnect = false;
@@ -312,6 +318,9 @@ public class TwitchEventSubClient
         _sessionReady?.TrySetResult(
             sessionId);
 
+        FileLogger.Info(
+            "Twitch EventSub: сессия установлена.");
+
         Connected?.Invoke(
             this,
             message);
@@ -373,6 +382,9 @@ public class TwitchEventSubClient
 
     private void ProcessRevocation()
     {
+        FileLogger.Info(
+            "Twitch EventSub: подписка отозвана, требуется повторная авторизация.");
+
         _ = CloseForRevocationAsync();
     }
 
@@ -431,6 +443,9 @@ public class TwitchEventSubClient
         {
             return;
         }
+
+        FileLogger.Info(
+            "Twitch EventSub: сервер запросил переподключение.");
 
         _reconnectUrl = reconnectUrl;
         _ = CloseForReconnectAsync();

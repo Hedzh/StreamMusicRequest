@@ -7,7 +7,16 @@ public interface IMusicPlayer
     event EventHandler? PlaybackFinished;
 
     Task PlayAsync(Track track);
-    Task PlayAsync(Track track, TimeSpan startPosition);
+
+    /// <summary>
+    /// Запускает трек. Если <paramref name="startPaused"/> = true,
+    /// трек загружается, но воспроизведение не начинается (N-02).
+    /// </summary>
+    Task PlayAsync(
+        Track track,
+        TimeSpan startPosition,
+        bool startPaused = false);
+
     Task PauseAsync();
     Task ResumeAsync();
     Task StopAsync();

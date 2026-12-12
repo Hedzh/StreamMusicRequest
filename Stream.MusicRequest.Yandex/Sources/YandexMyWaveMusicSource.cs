@@ -1,6 +1,7 @@
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
+using Stream.MusicRequest.Core.Configuration;
 using Stream.MusicRequest.Core.Diagnostics;
 using Stream.MusicRequest.Core.Models;
 using Stream.MusicRequest.Core.Sources;
@@ -276,8 +277,8 @@ public sealed class YandexMyWaveMusicSource : IPlayableMusicSource, IContinuousM
                 Album = item.Album,
                 Duration = TimeSpan.FromMilliseconds(Math.Max(0, item.DurationMs)),
                 CoverUrl = BuildCoverUrl(item.CoverUri),
-                RequestSource = "Моя волна",
-                RequestMode = "Радио"
+                RequestSource = RequestSources.MyWave,
+                RequestMode = RequestModes.Radio
             };
             album.Tracks.Add(track);
             _batchByTrackId[track.Id] = session.BatchId;

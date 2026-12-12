@@ -109,7 +109,7 @@ public class MusicPlaybackController
         }
     }
 
-    public async Task<bool> StartMainMusicAsync()
+    public async Task<bool> StartMainMusicAsync(bool startPaused = false)
     {
         await _operationGate.WaitAsync().ConfigureAwait(false);
 
@@ -119,7 +119,7 @@ public class MusicPlaybackController
                 return false;
 
             _mainMusic.AutoAdvanceEnabled = true;
-            return await _mainMusic.PlayAsync();
+            return await _mainMusic.PlayAsync(null, startPaused);
         }
         finally
         {

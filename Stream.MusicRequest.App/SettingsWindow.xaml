@@ -549,6 +549,7 @@
             </Grid>
 
             <ScrollViewer Grid.Row="1"
+                          x:Name="SettingsScrollViewer"
                           Margin="0,24,0,0"
                           VerticalScrollBarVisibility="Auto"
                           HorizontalScrollBarVisibility="Disabled">
@@ -1814,7 +1815,7 @@
                                            FontWeight="SemiBold"
                                            Foreground="#FFFFFF"/>
 
-                                <TextBlock Text="Версия 1.4.1"
+                                <TextBlock Text="Версия 1.4.2"
                                            FontSize="14"
                                            FontWeight="SemiBold"
                                            Foreground="{StaticResource AccentBrush}"
@@ -1865,7 +1866,8 @@
                     </StackPanel>
 
                                         <StackPanel x:Name="ChangelogPage"
-                                Visibility="Collapsed">
+                                Visibility="Collapsed"
+                                PreviewMouseWheel="ChangelogPage_PreviewMouseWheel">
 
                         <TextBlock Text="История изменений"
                                    Style="{StaticResource PageTitle}"/>

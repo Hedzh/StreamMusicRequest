@@ -1,4 +1,4 @@
-using System.Text.Json;
+using Stream.MusicRequest.Core.Infrastructure.Storage;
 
 namespace Stream.MusicRequest.Infrastructure.Storage;
 
@@ -7,7 +7,7 @@ public class TwitchRewardSettingsStorage
     private const string FileName =
         "twitch-rewards.json";
 
-    private readonly string _filePath;
+    private readonly JsonFileStore _store;
 
     public TwitchRewardSettingsStorage(
         string storageDirectory)
@@ -20,42 +20,23 @@ public class TwitchRewardSettingsStorage
                 nameof(storageDirectory));
         }
 
-        Directory.CreateDirectory(
-            storageDirectory);
-
-        _filePath =
-            Path.Combine(
-                storageDirectory,
-                FileName);
+        _store =
+            new JsonFileStore(
+                Path.Combine(
+                    storageDirectory,
+                    FileName),
+                "настройки наград Twitch",
+                clearReadOnlyAttribute: true);
     }
 
-    public async Task<TwitchRewardSettings> LoadAsync()
+    public Task<TwitchRewardSettings> LoadAsync()
     {
-        if (!File.Exists(_filePath))
-        {
-            return new TwitchRewardSettings();
-        }
-
-        try
-        {
-            var json =
-                await File.ReadAllTextAsync(
-                    _filePath);
-
-            var settings =
-                JsonSerializer.Deserialize<TwitchRewardSettings>(
-                    json);
-
-            return settings
-                ?? new TwitchRewardSettings();
-        }
-        catch
-        {
-            return new TwitchRewardSettings();
-        }
+        return Task.FromResult(
+            _store.Load(
+                static () => new TwitchRewardSettings()));
     }
 
-    public async Task SaveAsync(
+    public Task SaveAsync(
         TwitchRewardSettings settings)
     {
         if (settings == null)
@@ -64,17 +45,8 @@ public class TwitchRewardSettingsStorage
                 nameof(settings));
         }
 
-        var json =
-            JsonSerializer.Serialize(
-                settings,
-                new JsonSerializerOptions
-                {
-                    WriteIndented = true
-                });
-
-        await File.WriteAllTextAsync(
-            _filePath,
-            json);
+        return _store.SaveAsync(
+            settings);
     }
 }
 

@@ -2,6 +2,7 @@ using YandexMusic;
 using YandexTrack = YandexMusic.Models.Tracks.Track;
 using YandexTrackShort = YandexMusic.Models.Tracks.TrackShort;
 using CoreTrack = Stream.MusicRequest.Core.Models.Track;
+using Stream.MusicRequest.Core.Configuration;
 using Stream.MusicRequest.Core.Models;
 using Stream.MusicRequest.Core.Diagnostics;
 using Stream.MusicRequest.Core.Sources;
@@ -275,7 +276,9 @@ public class YandexMusicSource :
                 {
                     var track =
                         ConvertTrack(
-                            yandexTrack);
+                            yandexTrack,
+                            RequestSources.Album,
+                            RequestModes.Empty);
 
                     album.Tracks.Add(
                         track);
@@ -342,7 +345,9 @@ public class YandexMusicSource :
 
             var track =
                 ConvertTrack(
-                    yandexTrack);
+                    yandexTrack,
+                    RequestSources.Playlist,
+                    RequestModes.Empty);
 
             playlist.Tracks.Add(
                 track);
@@ -415,7 +420,9 @@ public class YandexMusicSource :
     }
 
     private static CoreTrack ConvertTrack(
-        YandexTrack yandexTrack)
+        YandexTrack yandexTrack,
+        string requestSource = RequestSources.Twitch,
+        string requestMode = RequestModes.Normal)
     {
         var artist =
             yandexTrack.Artists.Count > 0
@@ -450,7 +457,13 @@ public class YandexMusicSource :
                     yandexTrack.CoverUri),
 
             SourceUrl =
-                null
+                null,
+
+            RequestSource =
+                requestSource,
+
+            RequestMode =
+                requestMode
         };
     }
 

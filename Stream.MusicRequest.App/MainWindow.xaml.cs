@@ -1,5 +1,8 @@
-﻿using System.IO;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
 using System.Net.Http;
+using System.Net.Sockets;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -7,8 +10,11 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Stream.MusicRequest.Audio.Players;
+using Stream.MusicRequest.Core.Configuration;
 using Stream.MusicRequest.Core.Diagnostics;
 using Stream.MusicRequest.Core.Events;
+using Stream.MusicRequest.Core.Infrastructure.Storage;
+using Stream.MusicRequest.Core.Presentation;
 using Stream.MusicRequest.Core.Services;
 using Stream.MusicRequest.Core.Sources;
 using Stream.MusicRequest.Infrastructure.Storage;
@@ -59,7 +65,15 @@ public partial class MainWindow : Window
 
     private bool _isSeeking;
 
+    private bool _seekInProgress;
+
+    private bool _seekGestureHandled;
+
     private bool _isMainMusicLoading;
+
+    private bool _shutdownInProgress;
+
+    private bool _shutdownCompleted;
 
     public MainWindow()
     {
@@ -75,11 +89,7 @@ public partial class MainWindow : Window
             new YandexMusicClient();
 
         var storageDirectory =
-            Path.Combine(
-                Environment.GetFolderPath(
-                    Environment.SpecialFolder.LocalApplicationData),
-                "StreamMusicRequest",
-                "Auth");
+            StoragePaths.AuthDirectory;
 
         var protectedStorage =
             new DpapiProtectedStorage(
@@ -113,11 +123,7 @@ public partial class MainWindow : Window
                 });
 
         var settingsDirectory =
-            Path.Combine(
-                Environment.GetFolderPath(
-                    Environment.SpecialFolder.LocalApplicationData),
-                "StreamMusicRequest",
-                "Settings");
+            StoragePaths.SettingsDirectory;
 
         var banStorage =
             new BanStorage(
@@ -133,20 +139,13 @@ public partial class MainWindow : Window
                 sourceResolver,
                 banService);
 
-        var obsSettingsDirectory =
-            Path.Combine(
-                Environment.GetFolderPath(
-                    Environment.SpecialFolder.LocalApplicationData),
-                "StreamMusicRequest",
-                "Settings");
-
         var obsSettingsStorage =
             new ObsSettingsStorage(
-                obsSettingsDirectory);
+                StoragePaths.SettingsDirectory);
 
         _playbackSettingsStorage =
             new PlaybackSettingsStorage(
-                obsSettingsDirectory);
+                StoragePaths.SettingsDirectory);
 
         var obsSettings =
             obsSettingsStorage.Load();
@@ -155,18 +154,13 @@ public partial class MainWindow : Window
             _playbackSettingsStorage.Load();
 
         _musicPlayer =
-            new NAudioMusicPlayer(
+            CreateAudioPlayer(
                 obsSettings.BindAddress,
                 obsSettings.AudioPort);
 
         _obsWidgetServer =
-            new ObsWidgetServer(
-                obsSettings.BindAddress,
-                obsSettings.WidgetPort,
-                obsSettings.ScrollSpeed,
-                obsSettings.DisplayMode);
-
-        _obsWidgetServer.Start();
+            CreateObsWidgetServer(
+                obsSettings);
 
         _mainMusicService =
             new MainMusicService(
@@ -272,8 +266,8 @@ public partial class MainWindow : Window
         Loaded +=
             MainWindow_Loaded;
 
-        Closed +=
-            MainWindow_Closed;
+        Closing +=
+            MainWindow_Closing;
 
         UpdateConnectionStatus(
             yandexAuthenticated: false,
@@ -283,6 +277,74 @@ public partial class MainWindow : Window
 
         Loaded +=
             MainWindow_ControlsLoaded;
+    }
+
+    private static NAudioMusicPlayer CreateAudioPlayer(
+        string bindAddress,
+        int audioPort)
+    {
+        try
+        {
+            return new NAudioMusicPlayer(
+                bindAddress,
+                audioPort);
+        }
+        catch (Exception ex) when (IsPortInUse(ex))
+        {
+            throw new LocalServerStartupException(
+                $"Не удалось запустить локальный аудиопоток: порт {audioPort} уже занят.\n\n" +
+                "Вероятно, Stream Music Request уже запущен или этот порт использует другая программа.\n" +
+                "Закройте лишнее приложение или измените порт аудио в настройках OBS.",
+                ex);
+        }
+    }
+
+    private ObsWidgetServer CreateObsWidgetServer(
+        ObsSettings obsSettings)
+    {
+        ObsWidgetServer server;
+
+        try
+        {
+            server =
+                new ObsWidgetServer(
+                    obsSettings.BindAddress,
+                    obsSettings.WidgetPort,
+                    obsSettings.ScrollSpeed,
+                    obsSettings.DisplayMode);
+
+            server.Start();
+        }
+        catch (Exception ex) when (IsPortInUse(ex))
+        {
+            // Аудиопоток уже создан — освобождаем его, чтобы не оставлять порт занятым.
+            _musicPlayer.Dispose();
+
+            throw new LocalServerStartupException(
+                $"Не удалось запустить виджет OBS: порт {obsSettings.WidgetPort} уже занят.\n\n" +
+                "Вероятно, Stream Music Request уже запущен или этот порт использует другая программа.\n" +
+                "Закройте лишнее приложение или измените порт виджета в настройках OBS.",
+                ex);
+        }
+
+        return server;
+    }
+
+    private static bool IsPortInUse(
+        Exception exception)
+    {
+        for (var current = exception;
+             current != null;
+             current = current.InnerException)
+        {
+            if (current is SocketException socket &&
+                socket.SocketErrorCode == SocketError.AddressAlreadyInUse)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private void MainWindow_SourceInitialized(object? sender, EventArgs e)
@@ -374,6 +436,20 @@ public partial class MainWindow : Window
             new System.Windows.Input.MouseButtonEventHandler(
                 PlaybackSlider_MouseLeftButtonUp),
             true);
+
+        // Отпускание мыши вне ползунка и потеря захвата тоже должны
+        // завершать перемотку (SMR-034).
+        AddHandler(
+            System.Windows.UIElement.PreviewMouseLeftButtonUpEvent,
+            new System.Windows.Input.MouseButtonEventHandler(
+                MainWindow_PreviewMouseLeftButtonUp),
+            true);
+
+        PlaybackSlider.LostMouseCapture +=
+            PlaybackSlider_LostMouseCapture;
+
+        Deactivated +=
+            MainWindow_Deactivated;
 
         PlaybackSlider.ValueChanged +=
             PlaybackSlider_ValueChanged;
@@ -585,7 +661,7 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             AppMessageBox.Show(
-                $"Не удалось заблокировать трек.\n\n{ex.Message}",
+                "Не удалось заблокировать трек.\n\n" + ErrorMessages.Describe(ex),
                 "Ошибка блокировки",
                 MessageBoxButton.OK,
                 MessageBoxImage.Error);
@@ -637,7 +713,7 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             AppMessageBox.Show(
-                $"Не удалось заблокировать пользователя.\n\n{ex.Message}",
+                "Не удалось заблокировать пользователя.\n\n" + ErrorMessages.Describe(ex),
                 "Ошибка блокировки",
                 MessageBoxButton.OK,
                 MessageBoxImage.Error);
@@ -866,28 +942,31 @@ public partial class MainWindow : Window
         UpdatePlaybackCover(
             track);
 
-        var requestSource =
-            string.IsNullOrWhiteSpace(track.RequestSource)
-                ? "Запрос"
-                : track.RequestSource;
-
-        var requestMode =
-            string.IsNullOrWhiteSpace(track.RequestMode)
-                ? string.Empty
-                : $" • {track.RequestMode}";
-
         CurrentAlbumText.Text =
-            $"{(string.IsNullOrWhiteSpace(track.Album) ? "Без альбома" : track.Album)} • " +
-            $"{requestSource}{requestMode} • Заказал: " +
-            $"{(string.IsNullOrWhiteSpace(track.RequestedBy) ? "неизвестно" : track.RequestedBy)}";
+            TrackSubtitleFormatter.Format(
+                track);
+
         var duration =
             _musicPlayer.GetDuration();
 
         var position =
             _musicPlayer.GetPosition();
 
+        SetPlaybackButtonText(
+            _musicPlayer.IsPlaying
+                ? "Ⅱ"
+                : "▶");
+
         if (duration <= TimeSpan.Zero)
         {
+            // Длительность может быть недоступна сразу после старта потока.
+            // Глиф уже обновлён, а позицию показываем как есть.
+            if (!_isSeeking)
+            {
+                CurrentPositionText.Text =
+                    FormatTime(position);
+            }
+
             return;
         }
 
@@ -904,18 +983,13 @@ public partial class MainWindow : Window
                     position.TotalSeconds,
                     0,
                     duration.TotalSeconds);
-        }
 
-        CurrentPositionText.Text =
-            FormatTime(position);
+            CurrentPositionText.Text =
+                FormatTime(position);
+        }
 
         DurationText.Text =
             FormatTime(duration);
-
-        SetPlaybackButtonText(
-            _musicPlayer.IsPlaying
-                ? "Ⅱ"
-                : "▶");
     }
 
     private void UpdatePlaybackCover(
@@ -1250,6 +1324,8 @@ public partial class MainWindow : Window
         object sender,
         System.Windows.Input.MouseButtonEventArgs e)
     {
+        _seekGestureHandled = false;
+
         // Convert track clicks directly through WPF Track so thumb-aware geometry is respected.
         // This avoids relying on Slider's built-in click-to-point event handling.
         if (PlaybackSlider.Template.FindName(
@@ -1263,9 +1339,13 @@ public partial class MainWindow : Window
 
             // Prevent the built-in Slider handler from competing with this explicit value.
             e.Handled = true;
+
+            // Захватываем мышь, чтобы отпускание за пределами окна тоже
+            // завершало перемотку (SMR-034).
+            PlaybackSlider.CaptureMouse();
         }
 
-        FileLogger.Info(
+        FileLogger.Debug(
             $"Перемотка UI: нажатие мыши. Slider={PlaybackSlider.Value:0.###} сек.; " +
             $"позиция плеера={_musicPlayer.GetPosition()}; " +
             $"режим зрителей={_playbackController.IsViewerModeActive}; " +
@@ -1278,8 +1358,70 @@ public partial class MainWindow : Window
         object sender,
         System.Windows.Input.MouseButtonEventArgs e)
     {
-        // Keep the slider protected from periodic UI refreshes until the seek completes.
-        // Otherwise the timer can write the old player position back while seeking is in progress.
+        await CompleteSeekAsync(
+            "отпускание мыши над слайдером");
+    }
+
+    private async void MainWindow_PreviewMouseLeftButtonUp(
+        object sender,
+        System.Windows.Input.MouseButtonEventArgs e)
+    {
+        if (!_isSeeking)
+        {
+            return;
+        }
+
+        // Отпускание мыши вне ползунка: завершаем перемотку, чтобы
+        // _isSeeking не остался в положении true (SMR-034).
+        await CompleteSeekAsync(
+            "отпускание мыши вне слайдера");
+    }
+
+    private async void PlaybackSlider_LostMouseCapture(
+        object sender,
+        System.Windows.Input.MouseEventArgs e)
+    {
+        if (!_isSeeking)
+        {
+            return;
+        }
+
+        await CompleteSeekAsync(
+            "потеря захвата мыши");
+    }
+
+    private async void MainWindow_Deactivated(
+        object? sender,
+        EventArgs e)
+    {
+        if (!_isSeeking)
+        {
+            return;
+        }
+
+        // Потеря активации во время перемотки: применяем текущую позицию,
+        // чтобы ползунок не остался в состоянии _isSeeking.
+        await CompleteSeekAsync(
+            "окно потеряло активацию");
+    }
+
+    private async Task CompleteSeekAsync(
+        string reason)
+    {
+        // Один жест мыши должен выполнить ровно одну перемотку:
+        // событие может прийти и от слайдера, и от окна.
+        if (_seekInProgress ||
+            _seekGestureHandled)
+        {
+            return;
+        }
+
+        _seekGestureHandled = true;
+        _seekInProgress = true;
+
+        // Пока идёт запрос перемотки, ползунок не должен перерисовываться таймером.
+        _isSeeking = true;
+
         var position =
             TimeSpan.FromSeconds(
                 Math.Max(
@@ -1287,12 +1429,8 @@ public partial class MainWindow : Window
                     PlaybackSlider.Value));
 
         FileLogger.Info(
-            $"Перемотка UI: отпускание мыши. Цель={position}; " +
-            $"позиция плеера до запроса={_musicPlayer.GetPosition()}; " +
-            $"режим зрителей={_playbackController.IsViewerModeActive}; " +
-            $"Slider={PlaybackSlider.Value:0.###} сек.");
-
-        _isSeeking = true;
+            $"Перемотка: {reason}; цель={position:hh\\:mm\\:ss}; " +
+            $"режим зрителей={_playbackController.IsViewerModeActive}.");
 
         try
         {
@@ -1307,14 +1445,13 @@ public partial class MainWindow : Window
                     .SeekCurrentAsync(
                         position);
             }
-
-            FileLogger.Info(
-                $"Перемотка UI: сервис завершил запрос. Цель={position}; " +
-                $"позиция плеера после запроса={_musicPlayer.GetPosition()}; " +
-                $"Slider={PlaybackSlider.Value:0.###} сек.");
         }
         catch (Exception ex)
         {
+            FileLogger.Error(
+                "Не удалось выполнить перемотку.",
+                ex);
+
             AppMessageBox.Show(
                 $"Не удалось перемотать трек.\n\n{ex.Message}",
                 "Ошибка перемотки",
@@ -1324,13 +1461,14 @@ public partial class MainWindow : Window
         finally
         {
             _isSeeking = false;
-            UpdatePlaybackUi();
+            _seekInProgress = false;
 
-            FileLogger.Info(
-                $"Перемотка UI: обновление после завершения. " +
-                $"позиция плеера={_musicPlayer.GetPosition()}; " +
-                $"Slider={PlaybackSlider.Value:0.###} сек.; " +
-                $"текущий трек={_musicPlayer.GetCurrentTrack()?.Title ?? "(нет)"}.");
+            if (PlaybackSlider.IsMouseCaptured)
+            {
+                PlaybackSlider.ReleaseMouseCapture();
+            }
+
+            UpdatePlaybackUi();
         }
     }
 
@@ -1392,17 +1530,13 @@ public partial class MainWindow : Window
         try
         {
             // Settings may have changed in the modal settings window.
-            // Reload them before changing Volume so unrelated values are preserved.
-            var currentSettings =
+            // Reload them before changing Volume so unrelated values are preserved
+            // (including MainMusicWasPlayingOnExit — иначе сохранение громкости
+            // сбрасывало признак паузы).
+            var settings =
                 _playbackSettingsStorage.Load();
 
-            var settings = new PlaybackSettings
-            {
-                Volume = volume,
-                DefaultPlaylistUrl = currentSettings.DefaultPlaylistUrl,
-                LoadDefaultPlaylistOnStartup = currentSettings.LoadDefaultPlaylistOnStartup,
-                MainMusicSource = currentSettings.MainMusicSource
-            };
+            settings.Volume = volume;
 
             await _playbackSettingsStorage.SaveAsync(settings);
             _playbackSettings = settings;
@@ -1410,7 +1544,10 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             AppMessageBox.Show(
-                $"Не удалось автоматически сохранить громкость. Новое значение применяется до закрытия приложения.\n\n{ex.Message}",
+                "Не удалось автоматически сохранить громкость. " +
+                "Новое значение применяется до закрытия приложения." +
+                "\n\n" +
+                ErrorMessages.Describe(ex),
                 "Громкость",
                 MessageBoxButton.OK,
                 MessageBoxImage.Warning);
@@ -1438,10 +1575,13 @@ public partial class MainWindow : Window
             new SettingsWindow(
                 _appServices,
                 _yandexMusicSource,
-                displayMode =>
+                (displayMode, scrollSpeed) =>
                 {
                     _obsWidgetServer.SetDisplayMode(
                         displayMode);
+
+                    _obsWidgetServer.SetScrollSpeed(
+                        scrollSpeed);
                 },
                 ApplyPlaybackSettingsAsync,
                 settings => _globalPlaybackHotkeyService.TryApply(
@@ -1505,9 +1645,19 @@ public partial class MainWindow : Window
             {
                 var waveAlbum = await _myWaveSource.CreateAlbumAsync();
                 await _playbackController.SetMainMusicAsync(waveAlbum);
-                var started = await _playbackController.StartMainMusicAsync();
+
+                var startPaused =
+                    PlaybackStartPolicy.ShouldStartPaused(
+                        _playbackSettings.MainMusicWasPlayingOnExit);
+
+                var started = await _playbackController.StartMainMusicAsync(
+                    startPaused);
+
                 if (!started)
                     FileLogger.Info("«Моя волна» загружена, но первый трек не удалось запустить.");
+                else if (startPaused)
+                    FileLogger.Info("«Моя волна» загружена в состоянии паузы (как при закрытии).");
+
                 UpdateMainMusicUi();
                 UpdatePlaybackUi();
                 UpdatePlaybackModeUi();
@@ -1545,7 +1695,14 @@ public partial class MainWindow : Window
             }
 
             await _playbackController.SetMainMusicAsync(album);
-            var started = await _playbackController.StartMainMusicAsync();
+
+            var startPaused =
+                PlaybackStartPolicy.ShouldStartPaused(
+                    _playbackSettings.MainMusicWasPlayingOnExit);
+
+            var started = await _playbackController.StartMainMusicAsync(
+                startPaused);
+
             if (!started)
             {
                 FileLogger.Info("Основной плейлист загружен, но первый трек не удалось запустить.");
@@ -1554,7 +1711,12 @@ public partial class MainWindow : Window
 
             UpdatePlaybackUi();
             UpdatePlaybackModeUi();
-            FileLogger.Info($"Основная музыка запущена: {album.Title}. Треков: {album.Tracks.Count}");
+
+            FileLogger.Info(
+                (startPaused
+                    ? "Основная музыка загружена в состоянии паузы: "
+                    : "Основная музыка запущена: ") +
+                $"{album.Title}. Треков: {album.Tracks.Count}");
         }
         catch (Exception ex)
         {
@@ -1564,6 +1726,8 @@ public partial class MainWindow : Window
 
     private async Task ApplyPlaybackSettingsAsync(PlaybackSettings settings)
     {
+        var total = Stopwatch.StartNew();
+
         await _playbackSettingsApplyGate.WaitAsync();
 
         try
@@ -1669,6 +1833,17 @@ public partial class MainWindow : Window
         finally
         {
             _playbackSettingsApplyGate.Release();
+
+            var totalMs = total.ElapsedMilliseconds;
+
+            FileLogger.Debug(
+                $"Применение настроек воспроизведения: {totalMs} мс.");
+
+            if (totalMs >= 1000)
+            {
+                FileLogger.Info(
+                    $"Применение настроек воспроизведения заняло {totalMs} мс.");
+            }
         }
     }
 
@@ -2112,6 +2287,8 @@ public partial class MainWindow : Window
         var url =
             TrackUrlTextBox.Text.Trim();
 
+        var total = Stopwatch.StartNew();
+
         if (string.IsNullOrWhiteSpace(url))
         {
             AppMessageBox.Show(
@@ -2128,8 +2305,16 @@ public partial class MainWindow : Window
             var request =
                 new Stream.MusicRequest.Core.Requests.MusicRequest
                 {
+                    // Ручное добавление не имеет зрителя и не должно
+                    // маркироваться как заказ Twitch (N-07).
                     ViewerName =
-                        "TestViewer",
+                        string.Empty,
+
+                    Source =
+                        RequestSources.Manual,
+
+                    Mode =
+                        RequestModes.Empty,
 
                     SourceUrl =
                         url
@@ -2144,9 +2329,9 @@ public partial class MainWindow : Window
                 AppMessageBox.Show(
                     result.Error ??
                     "Не удалось добавить музыкальный запрос.",
-                    "Ошибка",
+                    "Заявка отклонена",
                     MessageBoxButton.OK,
-                    MessageBoxImage.Warning);
+                    MessageBoxImage.Information);
 
                 return;
             }
@@ -2183,6 +2368,19 @@ public partial class MainWindow : Window
                 "Ошибка музыкального запроса",
                 MessageBoxButton.OK,
                 MessageBoxImage.Error);
+        }
+        finally
+        {
+            var totalMs = total.ElapsedMilliseconds;
+
+            FileLogger.Debug(
+                $"Ручная заявка: обработка {totalMs} мс.");
+
+            if (totalMs >= 1500)
+            {
+                FileLogger.Info(
+                    $"Обработка ручной заявки заняла {totalMs} мс.");
+            }
         }
     }
 
@@ -2429,10 +2627,21 @@ public partial class MainWindow : Window
 
         QueueItemsPanel.Children.Clear();
 
-        EmptyQueueState.Visibility =
-            items.Count == 0
-                ? Visibility.Visible
-                : Visibility.Collapsed;
+        if (items.Count == 0)
+        {
+            // EmptyQueueState объявлен в XAML как ребёнок панели,
+            // поэтому после Clear его нужно вернуть (SMR-051).
+            EmptyQueueState.Visibility =
+                Visibility.Visible;
+
+            QueueItemsPanel.Children.Add(
+                EmptyQueueState);
+        }
+        else
+        {
+            EmptyQueueState.Visibility =
+                Visibility.Collapsed;
+        }
 
         var queuePosition =
             1;
@@ -2571,29 +2780,35 @@ public partial class MainWindow : Window
             infoPanel.Children.Add(
                 trackText);
 
-            var viewerText =
-                new TextBlock
-                {
-                    Text =
-                        $"Заказал: {(string.IsNullOrWhiteSpace(item.Request.ViewerName) ? "неизвестно" : item.Request.ViewerName)}",
+            var viewerName =
+                item.Request.ViewerName?.Trim();
 
-                    FontSize =
-                        11,
+            if (!string.IsNullOrWhiteSpace(viewerName))
+            {
+                var viewerText =
+                    new TextBlock
+                    {
+                        Text =
+                            $"Заказал: {viewerName}",
 
-                    Foreground =
-                        (Brush)FindResource(
-                            "TextMuted"),
+                        FontSize =
+                            11,
 
-                    Margin =
-                        new Thickness(
-                            0,
-                            4,
-                            0,
-                            0)
-                };
+                        Foreground =
+                            (Brush)FindResource(
+                                "TextMuted"),
 
-            infoPanel.Children.Add(
-                viewerText);
+                        Margin =
+                            new Thickness(
+                                0,
+                                4,
+                                0,
+                                0)
+                    };
+
+                infoPanel.Children.Add(
+                    viewerText);
+            }
 
             var sourceText =
                 new TextBlock
@@ -2712,103 +2927,206 @@ public partial class MainWindow : Window
         UpdateQueueStatus();
     }
 
-    private async void MainWindow_Closed(
+    private void MainWindow_Closing(
         object? sender,
-        EventArgs e)
+        CancelEventArgs e)
     {
-        _playbackUiTimer.Stop();
-        _globalPlaybackHotkeyService.Dispose();
+        if (_shutdownCompleted)
+        {
+            return;
+        }
 
-        _coverLoadCts?.Cancel();
-        _coverLoadCts = null;
-        _coverHttpClient.Dispose();
+        // Закрытие откладывается до завершения асинхронной очистки (SMR-007):
+        // Application.ShutdownMode = OnExplicitShutdown, поэтому приложение
+        // завершится только после ShutdownAsync.
+        e.Cancel = true;
 
-        _yandexAuthService.AuthenticationStateChanged -=
-            YandexAuthService_AuthenticationStateChanged;
+        if (_shutdownInProgress)
+        {
+            return;
+        }
 
-        _twitchAuthService.AuthenticationStateChanged -=
-            TwitchAuthService_AuthenticationStateChanged;
+        _shutdownInProgress = true;
+        _ = ShutdownAsync();
+    }
 
-        _appServices.TwitchService.RewardActionReceived -=
-            TwitchService_RewardActionReceived;
-
-        _appServices.TwitchService.ConnectionStateChanged -=
-            TwitchService_ConnectionStateChanged;
-
-        _appServices.TwitchService.AuthenticationRequired -=
-            TwitchService_AuthenticationRequired;
-
-        CloseTwitchAuthorizationWindow();
-
-        _obsWidgetServer.SetCurrentTrack(null);
+    private async Task ShutdownAsync()
+    {
+        FileLogger.Info("Начато завершение приложения.");
 
         try
         {
-            await Task.Delay(750);
-        }
-        catch
-        {
-            // Завершение приложения не должно зависеть от задержки очистки OBS.
-        }
+            _playbackUiTimer.Stop();
+            _globalPlaybackHotkeyService.Dispose();
 
-        try
-        {
-            await _appServices.TwitchService
-                .DisconnectAsync()
-                .WaitAsync(TimeSpan.FromSeconds(3));
+            _coverLoadCts?.Cancel();
+            _coverLoadCts = null;
+            _coverHttpClient.Dispose();
+
+            _yandexAuthService.AuthenticationStateChanged -=
+                YandexAuthService_AuthenticationStateChanged;
+
+            _twitchAuthService.AuthenticationStateChanged -=
+                TwitchAuthService_AuthenticationStateChanged;
+
+            _appServices.TwitchService.RewardActionReceived -=
+                TwitchService_RewardActionReceived;
+
+            _appServices.TwitchService.ConnectionStateChanged -=
+                TwitchService_ConnectionStateChanged;
+
+            _appServices.TwitchService.AuthenticationRequired -=
+                TwitchService_AuthenticationRequired;
+
+            _appServices.DonationAlertsMusicService.ConnectionStateChanged -=
+                DonationAlertsMusicService_ConnectionStateChanged;
+
+            CloseTwitchAuthorizationWindow();
+
+            await SavePlaybackStateOnExitAsync();
+
+            _obsWidgetServer.SetCurrentTrack(null);
+
+            // Даём серверу виджета отдать последнее состояние перед закрытием.
+            await Task.Delay(250);
+
+            try
+            {
+                await _appServices.TwitchService
+                    .DisconnectAsync()
+                    .WaitAsync(TimeSpan.FromSeconds(3));
+            }
+            catch (Exception ex)
+            {
+                FileLogger.Info($"Завершение Twitch с таймаутом: {ex.Message}");
+            }
+
+            try
+            {
+                await _appServices.DonationAlertsMusicService
+                    .DisconnectAsync()
+                    .WaitAsync(TimeSpan.FromSeconds(3));
+            }
+            catch (Exception ex)
+            {
+                FileLogger.Info($"Завершение Donation Alerts с таймаутом: {ex.Message}");
+            }
+
+            try
+            {
+                await _obsWidgetServer
+                    .DisposeAsync()
+                    .AsTask()
+                    .WaitAsync(TimeSpan.FromSeconds(3));
+            }
+            catch (Exception ex)
+            {
+                FileLogger.Error(
+                    "Ошибка остановки OBS виджета.",
+                    ex);
+            }
+
+            try
+            {
+                await _musicPlayer
+                    .DisposeAsync()
+                    .AsTask()
+                    .WaitAsync(TimeSpan.FromSeconds(3));
+
+                FileLogger.Info("Аудиоплеер освобождён.");
+            }
+            catch (Exception ex)
+            {
+                FileLogger.Error(
+                    "Ошибка освобождения аудиоплеера.",
+                    ex);
+            }
+
+            try
+            {
+                _myWaveSource.Dispose();
+            }
+            catch (Exception ex)
+            {
+                FileLogger.Error(
+                    "Ошибка освобождения источника «Моя волна».",
+                    ex);
+            }
+
+            try
+            {
+                await _yandexClient
+                    .DisposeAsync()
+                    .AsTask()
+                    .WaitAsync(TimeSpan.FromSeconds(3));
+            }
+            catch (Exception ex)
+            {
+                FileLogger.Info($"Завершение Yandex клиента с таймаутом: {ex.Message}");
+            }
         }
         catch (Exception ex)
         {
-            FileLogger.Info($"Завершение Twitch с таймаутом: {ex.Message}");
+            FileLogger.Error(
+                "Ошибка при завершении приложения.",
+                ex);
         }
+        finally
+        {
+            _shutdownCompleted = true;
 
-        try
-        {
-            await _obsWidgetServer
-                .DisposeAsync()
-                .AsTask()
-                .WaitAsync(TimeSpan.FromSeconds(3));
-        }
-        catch (Exception ex)
-        {
             FileLogger.Info(
-                $"Ошибка остановки OBS виджета: {ex.Message}");
-        }
+                FileLogger.GetDiagnostics());
 
+            FileLogger.Info("Завершение приложения выполнено.");
+
+            Application.Current.Shutdown();
+        }
+    }
+
+    private async Task SavePlaybackStateOnExitAsync()
+    {
         try
         {
-            await _musicPlayer
-                .DisposeAsync()
-                .AsTask()
-                .WaitAsync(TimeSpan.FromSeconds(3));
+            var volume =
+                (float)Math.Clamp(
+                    VolumeSlider.Value / 100.0,
+                    0.0,
+                    1.0);
+
+            var wasPlaying =
+                PlaybackStartPolicy.CaptureMainMusicWasPlaying(
+                    _mainMusicService.IsMainMusicActive,
+                    _musicPlayer.IsPlaying);
+
+            var settings =
+                _playbackSettingsStorage.Load();
+
+            settings.Volume = volume;
+            settings.MainMusicWasPlayingOnExit = wasPlaying;
+
+            await _playbackSettingsStorage.SaveAsync(settings);
+            _playbackSettings = settings;
+
+            FileLogger.Info(
+                "Состояние воспроизведения сохранено. " +
+                $"Основная музыка активна: {_mainMusicService.IsMainMusicActive}; " +
+                $"играет: {_musicPlayer.IsPlaying}; " +
+                $"сохранено: {wasPlaying?.ToString() ?? "неизвестно"}.");
         }
         catch (Exception ex)
         {
-            FileLogger.Info($"Ошибка освобождения аудиоплеера: {ex.Message}");
-        }
+            FileLogger.Error(
+                "Не удалось сохранить состояние воспроизведения при закрытии.",
+                ex);
 
-        try
-        {
-            _myWaveSource.Dispose();
+            AppMessageBox.Show(
+                "Не удалось сохранить состояние воспроизведения при закрытии.\n\n" +
+                ErrorMessages.Describe(ex),
+                "Ошибка сохранения настроек",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
         }
-        catch (Exception ex)
-        {
-            FileLogger.Info($"Ошибка освобождения источника «Моя волна»: {ex.Message}");
-        }
-
-        try
-        {
-            await _yandexClient
-                .DisposeAsync()
-                .AsTask()
-                .WaitAsync(TimeSpan.FromSeconds(3));
-        }
-        catch (Exception ex)
-        {
-            FileLogger.Info($"Завершение Yandex клиента с таймаутом: {ex.Message}");
-        }
-
-        Application.Current.Shutdown();
     }
 
     private void CloseTwitchAuthorizationWindow()

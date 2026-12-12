@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Stream.MusicRequest.Core.Diagnostics;
 using Stream.MusicRequest.Twitch.EventSub;
 using Stream.MusicRequest.Twitch.Models;
@@ -97,14 +98,22 @@ public class TwitchService : ITwitchService
         _connectionInProgress =
             true;
 
+        var total = Stopwatch.StartNew();
+
         try
         {
+            FileLogger.Info(
+                "Twitch: начало подключения.");
+
             var accessToken =
                 await _authService.GetValidAccessTokenAsync(
                     cancellationToken);
 
             if (string.IsNullOrWhiteSpace(accessToken))
             {
+                FileLogger.Info(
+                    "Twitch: подключение отменено — нет действующей авторизации.");
+
                 return;
             }
 
@@ -112,6 +121,9 @@ public class TwitchService : ITwitchService
                 await _apiClient.GetCurrentUserAsync(
                     accessToken,
                     cancellationToken);
+
+            FileLogger.Info(
+                $"Twitch: аккаунт канала получен ({_currentUser.DisplayName}).");
 
             await ValidateRewardsAsync(
                 accessToken,
@@ -133,6 +145,10 @@ public class TwitchService : ITwitchService
                 cancellationToken);
 
             StartConnectionMonitor();
+
+            FileLogger.Info(
+                "Twitch: подключение установлено, подписка EventSub активна " +
+                $"(за {total.ElapsedMilliseconds} мс).");
         }
         finally
         {
@@ -535,11 +551,17 @@ public class TwitchService : ITwitchService
 
         if (binding == null)
         {
+            FileLogger.Info(
+                $"Twitch: погашение награды {redemption.Reward.Id} проигнорировано — награда не привязана к функции SMR.");
+
             return;
         }
 
         if (!binding.IsEnabled)
         {
+            FileLogger.Info(
+                $"Twitch: погашение награды «{binding.FeatureKey}» проигнорировано — награда отключена в настройках.");
+
             return;
         }
 
@@ -550,8 +572,15 @@ public class TwitchService : ITwitchService
         if (action ==
             TwitchRewardAction.Unknown)
         {
+            FileLogger.Info(
+                $"Twitch: для награды «{binding.FeatureKey}» не определено действие.");
+
             return;
         }
+
+        FileLogger.Info(
+            $"Twitch: получено погашение награды «{binding.FeatureKey}» " +
+            $"от {redemption.UserName}; действие: {action}.");
 
         RewardActionReceived?.Invoke(
             this,

@@ -1,4 +1,4 @@
-using System.Text.Json;
+using Stream.MusicRequest.Core.Infrastructure.Storage;
 using Stream.MusicRequest.Infrastructure.Models;
 
 namespace Stream.MusicRequest.Infrastructure.Storage;
@@ -6,40 +6,38 @@ namespace Stream.MusicRequest.Infrastructure.Storage;
 public class TwitchChatSettingsStorage
 {
     private const string FileName = "twitch-chat-settings.json";
-    private readonly string _filePath;
+
+    private readonly JsonFileStore _store;
 
     public TwitchChatSettingsStorage(string storageDirectory)
     {
-        Directory.CreateDirectory(storageDirectory);
-        _filePath = Path.Combine(storageDirectory, FileName);
+        if (string.IsNullOrWhiteSpace(storageDirectory))
+        {
+            throw new ArgumentException(
+                "Путь к каталогу настроек не указан.",
+                nameof(storageDirectory));
+        }
+
+        _store = new JsonFileStore(
+            Path.Combine(storageDirectory, FileName),
+            "настройки сообщений Twitch",
+            clearReadOnlyAttribute: true);
     }
 
-    public async Task<TwitchChatSettings> LoadAsync()
+    public Task<TwitchChatSettings> LoadAsync()
     {
-        if (!File.Exists(_filePath))
-            return new TwitchChatSettings();
-
-        try
-        {
-            var json = await File.ReadAllTextAsync(_filePath);
-            return JsonSerializer.Deserialize<TwitchChatSettings>(json)
-                   ?? new TwitchChatSettings();
-        }
-        catch
-        {
-            return new TwitchChatSettings();
-        }
+        return Task.FromResult(
+            _store.Load(
+                static () => new TwitchChatSettings()));
     }
 
-    public async Task SaveAsync(TwitchChatSettings settings)
+    public Task SaveAsync(TwitchChatSettings settings)
     {
         if (settings == null)
+        {
             throw new ArgumentNullException(nameof(settings));
+        }
 
-        var json = JsonSerializer.Serialize(
-            settings,
-            new JsonSerializerOptions { WriteIndented = true });
-
-        await File.WriteAllTextAsync(_filePath, json);
+        return _store.SaveAsync(settings);
     }
 }

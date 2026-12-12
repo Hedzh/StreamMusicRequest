@@ -1,3 +1,4 @@
+using Stream.MusicRequest.Core.Infrastructure.Storage;
 using Stream.MusicRequest.Infrastructure.Storage;
 
 namespace Stream.MusicRequest.DonationAlerts.Storage;
@@ -11,15 +12,9 @@ public sealed class DonationAlertsTokenStorage
 
     public DonationAlertsTokenStorage()
     {
-        var directory =
-            Path.Combine(
-                Environment.GetFolderPath(
-                    Environment.SpecialFolder.LocalApplicationData),
-                "StreamMusicRequest",
-                "Auth");
-
         _storage =
-            new DpapiProtectedStorage(directory);
+            new DpapiProtectedStorage(
+                StoragePaths.AuthDirectory);
     }
 
     public Task SaveAsync(string accessToken) =>

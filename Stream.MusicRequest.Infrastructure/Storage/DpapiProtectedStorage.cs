@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using Stream.MusicRequest.Core.Diagnostics;
 using Stream.MusicRequest.Core.Infrastructure.Storage;
 
 namespace Stream.MusicRequest.Infrastructure.Storage;
@@ -11,6 +12,14 @@ public class DpapiProtectedStorage : IProtectedStorage
     public DpapiProtectedStorage(
         string storageDirectory)
     {
+        if (string.IsNullOrWhiteSpace(
+                storageDirectory))
+        {
+            throw new ArgumentException(
+                "Путь к каталогу авторизации не указан.",
+                nameof(storageDirectory));
+        }
+
         _storageDirectory = storageDirectory;
 
         Directory.CreateDirectory(
@@ -32,9 +41,23 @@ public class DpapiProtectedStorage : IProtectedStorage
                 null,
                 DataProtectionScope.CurrentUser);
 
-        await File.WriteAllBytesAsync(
-            filePath,
-            encryptedBytes);
+        try
+        {
+            await AtomicFile.WriteAllBytesAsync(
+                filePath,
+                encryptedBytes);
+        }
+        catch (Exception exception)
+        {
+            FileLogger.Error(
+                $"Не удалось сохранить токен авторизации в {filePath}: {exception.Message}",
+                exception);
+
+            throw new SettingsStorageException(
+                "токен авторизации",
+                filePath,
+                exception);
+        }
     }
 
     public async Task<string?> LoadAsync(
@@ -66,9 +89,18 @@ public class DpapiProtectedStorage : IProtectedStorage
     {
         var filePath = GetFilePath(key);
 
-        if (File.Exists(filePath))
+        try
         {
-            File.Delete(filePath);
+            if (File.Exists(filePath))
+            {
+                File.Delete(filePath);
+            }
+        }
+        catch (Exception exception)
+        {
+            FileLogger.Error(
+                $"Не удалось удалить файл токена {filePath}: {exception.Message}",
+                exception);
         }
 
         return Task.CompletedTask;

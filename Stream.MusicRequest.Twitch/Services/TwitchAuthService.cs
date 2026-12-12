@@ -1,6 +1,7 @@
 using System.Net.Http;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Stream.MusicRequest.Core.Diagnostics;
 using Stream.MusicRequest.Twitch.Configuration;
 using Stream.MusicRequest.Twitch.Models;
 using Stream.MusicRequest.Twitch.Storage;
@@ -178,12 +179,18 @@ public class TwitchAuthService
     public async Task<TwitchTokenResponse?> TryRestoreAsync(
         CancellationToken cancellationToken = default)
     {
+        FileLogger.Debug(
+            "Twitch: восстановление сохранённой авторизации.");
+
         var snapshot =
             await _storage.LoadAsync();
 
         if (snapshot == null ||
             string.IsNullOrWhiteSpace(snapshot.AccessToken))
         {
+            FileLogger.Info(
+                "Twitch: сохранённая авторизация не найдена.");
+
             return null;
         }
 
@@ -196,6 +203,9 @@ public class TwitchAuthService
                     "user:write:chat",
                     StringComparer.Ordinal))
             {
+                FileLogger.Info(
+                    "Twitch: сохранённая сессия не содержит разрешение user:write:chat. Требуется повторная авторизация.");
+
                 await _storage.DeleteAsync();
 
                 AuthenticationStateChanged?.Invoke(
@@ -221,6 +231,9 @@ public class TwitchAuthService
                     token.AccessToken,
                     cancellationToken);
 
+                FileLogger.Debug(
+                    "Twitch: access-токен действителен.");
+
                 return token;
             }
             catch (TwitchTokenInvalidException)
@@ -228,12 +241,18 @@ public class TwitchAuthService
                 if (string.IsNullOrWhiteSpace(
                         token.RefreshToken))
                 {
+                    FileLogger.Info(
+                        "Twitch: access-токен недействителен, refresh-токен отсутствует. Требуется повторная авторизация.");
+
                     await _storage.DeleteAsync();
                     AuthenticationStateChanged?.Invoke(
                         this,
                         false);
                     return null;
                 }
+
+                FileLogger.Info(
+                    "Twitch: access-токен недействителен, выполняется обновление.");
             }
 
             var refreshedToken =
@@ -244,6 +263,9 @@ public class TwitchAuthService
             await SaveTokenAsync(
                 refreshedToken);
 
+            FileLogger.Info(
+                "Twitch: авторизация восстановлена, токен обновлён.");
+
             AuthenticationStateChanged?.Invoke(
                 this,
                 true);
@@ -252,6 +274,9 @@ public class TwitchAuthService
         }
         catch (TwitchRefreshTokenInvalidException)
         {
+            FileLogger.Info(
+                "Twitch: refresh-токен недействителен. Требуется повторная авторизация.");
+
             await _storage.DeleteAsync();
 
             AuthenticationStateChanged?.Invoke(
@@ -489,6 +514,9 @@ public class TwitchAuthService
 
         await _storage.SaveAsync(
             snapshot);
+
+        FileLogger.Debug(
+            "Twitch: токен сохранён.");
     }
 
     private async Task RevokeTokenAsync(
@@ -511,16 +539,21 @@ public class TwitchAuthService
             await _httpClient.SendAsync(
                 request);
 
-        if (!response.IsSuccessStatusCode)
+        if (response.IsSuccessStatusCode)
         {
-            var responseContent =
-                await response.Content.ReadAsStringAsync();
+            FileLogger.Info(
+                "Twitch: токен отозван.");
 
-            throw new InvalidOperationException(
-                $"Twitch не смог отозвать токен. " +
-                $"HTTP {(int)response.StatusCode}: " +
-                responseContent);
+            return;
         }
+
+        var responseContent =
+            await response.Content.ReadAsStringAsync();
+
+        throw new InvalidOperationException(
+            $"Twitch не смог отозвать токен. " +
+            $"HTTP {(int)response.StatusCode}: " +
+            responseContent);
     }
 
     private async Task<TwitchTokenAttemptResult>

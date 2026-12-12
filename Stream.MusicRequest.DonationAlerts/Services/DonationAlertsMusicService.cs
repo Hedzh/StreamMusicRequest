@@ -1,3 +1,4 @@
+using Stream.MusicRequest.Core.Configuration;
 using Stream.MusicRequest.Core.Diagnostics;
 using Stream.MusicRequest.Core.Queue;
 using Stream.MusicRequest.Core.Requests;
@@ -96,10 +97,18 @@ public sealed class DonationAlertsMusicService
     public async Task SaveSettingsAsync(
         DonationAlertsSettings settings)
     {
+        ArgumentNullException.ThrowIfNull(settings);
+
+        // Сначала сохраняем на диск: если запись не удалась, работающие
+        // настройки и классификатор остаются прежними.
+        await _settingsStorage
+            .SaveAsync(settings)
+            .ConfigureAwait(false);
+
         Settings = settings;
+
         _classifier.UpdateThresholds(
             settings.DonationThresholds);
-        await _settingsStorage.SaveAsync(settings);
     }
 
     private async Task ConnectInBackgroundAsync(
@@ -169,6 +178,10 @@ public sealed class DonationAlertsMusicService
                     Id = $"donation-{donation.Id}",
                     ViewerName = donation.Username,
                     SourceUrl = message,
+                    Source = RequestSources.DonationAlerts,
+                    Mode = orderType == DonationOrderType.Normal
+                        ? RequestModes.Normal
+                        : RequestModes.SuperPriority,
                     CreatedAt =
                         DateTime.TryParse(
                             donation.CreatedAt,
@@ -191,11 +204,11 @@ public sealed class DonationAlertsMusicService
                 return;
             }
 
-            result.Item.Track!.RequestSource = "Donation Alerts";
+            result.Item.Track!.RequestSource = RequestSources.DonationAlerts;
             result.Item.Track.RequestMode =
                 orderType == DonationOrderType.Normal
-                    ? "Обычный"
-                    : "SUPER-PRIORITY";
+                    ? RequestModes.Normal
+                    : RequestModes.SuperPriority;
 
             if (orderType == DonationOrderType.Normal)
             {

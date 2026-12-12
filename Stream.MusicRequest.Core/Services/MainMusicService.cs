@@ -109,7 +109,7 @@ public class MainMusicService
             $"{album.Title}. Треков: {album.Tracks.Count}");
     }
 
-    public async Task<bool> PlayAsync(long? expectedGeneration = null)
+    public async Task<bool> PlayAsync(long? expectedGeneration = null, bool startPaused = false)
     {
         var generation = expectedGeneration ?? _playbackGeneration;
         if (generation != _playbackGeneration)
@@ -180,7 +180,10 @@ public class MainMusicService
 
             try
             {
-                await _player.PlayAsync(track);
+                await _player.PlayAsync(
+                    track,
+                    TimeSpan.Zero,
+                    startPaused);
 
                 if (generation != _playbackGeneration)
                 {
@@ -191,11 +194,18 @@ public class MainMusicService
                 _isMainMusicActive = true;
 
                 FileLogger.Info(
-                    $"Основная музыка запущена: " +
-                    $"{track.Artist} — {track.Title}");
+                    startPaused
+                        ? $"Основная музыка подготовлена в состоянии паузы: " +
+                          $"{track.Artist} — {track.Title}"
+                        : $"Основная музыка запущена: " +
+                          $"{track.Artist} — {track.Title}");
 
                 // Пока текущий трек играет, заранее загружаем следующую sequence.
-                await EnsureContinuousTracksAsync();
+                // В состоянии паузы предзагрузка не нужна.
+                if (!startPaused)
+                {
+                    await EnsureContinuousTracksAsync();
+                }
 
                 if (generation != _playbackGeneration)
                 {

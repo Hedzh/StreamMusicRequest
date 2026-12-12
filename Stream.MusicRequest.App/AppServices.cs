@@ -1,5 +1,6 @@
 using System.IO;
 using System.Net.Http;
+using Stream.MusicRequest.Core.Infrastructure.Storage;
 using Stream.MusicRequest.Core.Services;
 using Stream.MusicRequest.DonationAlerts.Client;
 using Stream.MusicRequest.DonationAlerts.Services;
@@ -87,10 +88,7 @@ public class AppServices
 
         _twitchChatSettingsStorage =
             new TwitchChatSettingsStorage(
-                Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    "StreamMusicRequest",
-                    "Settings"));
+                StoragePaths.SettingsDirectory);
 
         TwitchChatSettings = new TwitchChatSettings();
 
